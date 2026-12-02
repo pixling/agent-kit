@@ -29,7 +29,6 @@ export const SPEAKING = 'voice-speaking';
 
 export const DEFAULT_VOICE_ENDPOINT = 'https://api.fish.audio';
 export const DEFAULT_VOICE_MODEL = 's3-pro-free';
-export const DEFAULT_VOICE_ID = '0089dce5fefb4c6ba9b9f2f0debe1ddc';
 export const DEFAULT_VOICE_KEY_ENV = 'FISH_API_KEY';
 export const DEFAULT_MAX_CHARS = 200;
 const DEFAULT_THRESHOLD = 0.5;
@@ -52,7 +51,7 @@ export function voiceConfig(
     endpoint,
     apiKey,
     model: field(Text, settings.model) ?? DEFAULT_VOICE_MODEL,
-    voice: settings.voice === null ? null : (field(Text, settings.voice) ?? DEFAULT_VOICE_ID),
+    voice: field(Text, settings.voice) ?? null,
     speed: field(between(0.5, 2), settings.speed) ?? 1,
     volume: field(between(-20, 20), settings.volume) ?? 0,
     maxChars: field(between(1, 2000), settings.maxChars) ?? DEFAULT_MAX_CHARS,

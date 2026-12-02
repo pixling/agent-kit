@@ -184,7 +184,9 @@ The voice has an object of its own, `voice`, and needs the `emote` settings on:
 ```json
 {
   "emote": {},
-  "voice": {}
+  "voice": {
+    "voice": "<a voice's id in Fish Audio's library>"
+  }
 }
 ```
 
@@ -192,7 +194,7 @@ The voice has an object of its own, `voice`, and needs the `emote` settings on:
 | --- | --- | --- |
 | `apiKey` | none | The Fish Audio key itself. Prefer `apiKeyEnv` if you share your dotfiles |
 | `apiKeyEnv` | `FISH_API_KEY` | The environment variable that holds the key, when `apiKey` is not set |
-| `voice` | `0089dce5fefb4c6ba9b9f2f0debe1ddc` | The voice, by its id in [Fish Audio's library](https://fish.audio/discovery) (`null` for the model's own) |
+| `voice` | the model's own | The voice, by its id in [Fish Audio's library](https://fish.audio/discovery) |
 | `model` | `s3-pro-free` | The speech model |
 | `speed` | `1` | How fast it speaks, 0.5 to 2 |
 | `volume` | `0` | Louder or quieter, in dB, -20 to 20 |

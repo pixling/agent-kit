@@ -17,7 +17,6 @@ import type { Mood } from '../src/extensions/emote/reactions.ts';
 import {
   DEFAULT_MAX_CHARS,
   DEFAULT_VOICE_ENDPOINT,
-  DEFAULT_VOICE_ID,
   DEFAULT_VOICE_MODEL,
   SPEAKING,
   type VoiceConfig,
@@ -35,7 +34,7 @@ describe('voice settings', () => {
       endpoint: DEFAULT_VOICE_ENDPOINT,
       apiKey: 'k',
       model: DEFAULT_VOICE_MODEL,
-      voice: DEFAULT_VOICE_ID,
+      voice: null,
       speed: 1,
       volume: 0,
       maxChars: DEFAULT_MAX_CHARS,
@@ -43,8 +42,6 @@ describe('voice settings', () => {
       tone: true,
     });
     assert.strictEqual(DEFAULT_VOICE_MODEL, 's3-pro-free');
-    assert.strictEqual(DEFAULT_VOICE_ID, '0089dce5fefb4c6ba9b9f2f0debe1ddc');
-    assert.strictEqual(voiceConfig({ voice: { apiKey: 'k', voice: null } }, {})?.voice, null);
     assert.strictEqual(voiceConfig({ voice: { apiKey: 'k', voice: 'abc' } }, {})?.voice, 'abc');
     assert.strictEqual(voiceConfig({ voice: { apiKeyEnv: 'MINE' } }, { MINE: 'm', FISH_API_KEY: 'k' })?.apiKey, 'm');
     assert.strictEqual(voiceConfig({ voice: { apiKey: 'own' } }, { FISH_API_KEY: 'k' })?.apiKey, 'own');
@@ -65,7 +62,7 @@ describe('voice settings', () => {
     )!;
     assert.deepStrictEqual(
       [config.voice, config.speed, config.volume, config.maxChars, config.tone, config.model],
-      [DEFAULT_VOICE_ID, 1, -3, DEFAULT_MAX_CHARS, false, DEFAULT_VOICE_MODEL],
+      [null, 1, -3, DEFAULT_MAX_CHARS, false, DEFAULT_VOICE_MODEL],
     );
   });
 });
