@@ -143,7 +143,7 @@ next, and not a list of files. At most 200 characters of one reply are said,
 ending on a sentence. A reply the judge would say none of stays silent.
 
 The voice takes the tone of the reply (cheerful when the work is done,
-apologetic when the agent is sorry, ...), which Fish Audio's S2 models read from
+apologetic when the agent is sorry, ...), which Fish Audio's S2/S3 models read from
 a cue before the text.
 
 A permission card is heard too, by its question alone ("Allow Bash?"): nobody
@@ -184,9 +184,7 @@ The voice has an object of its own, `voice`, and needs the `emote` settings on:
 ```json
 {
   "emote": {},
-  "voice": {
-    "voice": "<a voice's id in Fish Audio's library>"
-  }
+  "voice": {}
 }
 ```
 
@@ -194,8 +192,8 @@ The voice has an object of its own, `voice`, and needs the `emote` settings on:
 | --- | --- | --- |
 | `apiKey` | none | The Fish Audio key itself. Prefer `apiKeyEnv` if you share your dotfiles |
 | `apiKeyEnv` | `FISH_API_KEY` | The environment variable that holds the key, when `apiKey` is not set |
-| `voice` | the model's own | The voice, by its id in [Fish Audio's library](https://fish.audio/discovery) |
-| `model` | `s2.1-pro` | The speech model |
+| `voice` | `0089dce5fefb4c6ba9b9f2f0debe1ddc` | The voice, by its id in [Fish Audio's library](https://fish.audio/discovery) (`null` for the model's own) |
+| `model` | `s3-pro-free` | The speech model |
 | `speed` | `1` | How fast it speaks, 0.5 to 2 |
 | `volume` | `0` | Louder or quieter, in dB, -20 to 20 |
 | `maxChars` | `200` | How much of one reply is said at most, in characters |

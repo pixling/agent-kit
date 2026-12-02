@@ -146,7 +146,7 @@ export const chosen = (
 };
 
 // How the voice sounds for each kind of reply: a cue in brackets before the text, as
-// Fish Audio's S2 models read them. A kind without one is said plainly.
+// Fish Audio's S2/S3 models read them. A kind without one is said plainly.
 const TONE: Partial<Record<Mood, string>> = {
   done: 'cheerful',
   failed: 'disappointed',
