@@ -260,7 +260,11 @@ if (args[0] === 'rpc') {
   fs.appendFileSync(
     process.env.FAKE_LOG,
     JSON.stringify(
-      isReceiveMultiplex ? ['inbox', 'receive-multiplex'] : isWaitMultiplex ? ['inbox', 'wait-multiplex'] : args,
+      isReceiveMultiplex
+        ? ['inbox', 'receive-multiplex', String(process.pid)]
+        : isWaitMultiplex
+          ? ['inbox', 'wait-multiplex']
+          : args,
     ) + '\n',
   );
   // What Desk calls. Anything else would fail on the real CLI too.

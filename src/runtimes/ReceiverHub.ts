@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Effect } from 'effect';
 import { alive, startedAtBatch } from './process.ts';
-import { cacheBase, lastActive } from './SessionFiles.ts';
+import { cacheBase, deskLocks, lastActive } from './SessionFiles.ts';
 
 const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
@@ -25,6 +25,8 @@ export interface HubEntry {
   readonly registeredAt: number;
   readonly receive?: boolean | undefined;
   readonly stowOnExit?: boolean | undefined;
+  readonly ownerId?: string | undefined;
+  readonly retryStow?: boolean | undefined;
   readonly extra?: ReadonlyArray<string> | undefined;
 }
 
@@ -65,11 +67,11 @@ export const removeHubEntry = (
     }
   });
 
-export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR): HubEntry[] => {
+export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR, only?: string): HubEntry[] => {
   const dir = hubEntriesDir(hubDir);
   let files: string[];
   try {
-    files = fs.readdirSync(dir);
+    files = only ? [only] : fs.readdirSync(dir);
   } catch {
     return [];
   }
@@ -99,6 +101,8 @@ export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR): HubEntry[] =>
             typeof raw.registeredAt === 'number' && Number.isFinite(raw.registeredAt) ? raw.registeredAt : Date.now(),
           receive: raw.receive !== false,
           stowOnExit: raw.stowOnExit === true,
+          ownerId: typeof raw.ownerId === 'string' ? raw.ownerId : undefined,
+          retryStow: raw.retryStow === true,
           ...(extra && extra.length ? { extra } : {}),
         });
       }
@@ -108,6 +112,27 @@ export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR): HubEntry[] =>
   }
   return entries;
 };
+
+type Pair = Pick<HubEntry, 'namespace' | 'key'>;
+
+export const currentReceiver = ({ namespace, key }: Pair) =>
+  readHubEntries(RECEIVER_HUB_DIR, `${entryId(namespace, key)}.json`)[0];
+
+// A resume and an old host's shutdown can race across processes. Serialize the
+// owner check and the desk operation with registration for just this pair.
+export const withReceiverLock = <A, E, R>(pair: Pair, work: Effect.Effect<A, E, R>) =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const locks = deskLocks();
+      const name = 'owner-' + entryId(pair.namespace, pair.key);
+      for (let i = 0; i < 100; i++) {
+        if (yield* locks.lock(name)) return yield* restore(work).pipe(Effect.ensuring(locks.unlock(name)));
+        yield* restore(Effect.sleep(50));
+      }
+      yield* Effect.logInfo('receiver ownership lock unavailable');
+      return undefined;
+    }),
+  );
 
 // Builds a liveness predicate for a batch of hub entries. Uses cheap `alive(pid)` by
 // default; when `checkReuse` is true, fetches start times for all live pids that

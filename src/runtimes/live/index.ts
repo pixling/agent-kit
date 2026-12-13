@@ -16,10 +16,11 @@ import {
   turnEnded,
 } from '../../core/Conversation.ts';
 import { loadConfig } from '../../core/config.ts';
-import { ActivitySource, CurrentSession, ProxyConfig, Receiver, type SessionStore } from '../../core/services.ts';
+import { ActivitySource, CurrentSession, ProxyConfig, Receiver, SessionStore } from '../../core/services.ts';
 import type { Desk } from '../../pixling/Desk.ts';
 import { type Relayed, userMessageForAgent } from '../../core/text.ts';
 import { Daemons, DaemonsLive, RECEIVER } from '../Daemons.ts';
+import { currentReceiver, withReceiverLock } from '../ReceiverHub.ts';
 import { sessionFiles } from '../SessionFiles.ts';
 import { describeFailure, ProxyBase, type SessionExtension } from '../base.ts';
 
@@ -35,7 +36,7 @@ export interface LiveHost {
 class CurrentHost extends Context.Service<CurrentHost, LiveHost>()('pixling-proxy/runtimes/live/CurrentHost') {}
 
 // Starts relaying what the user writes, for as long as the session stays open.
-class Listener extends Context.Service<Listener, { readonly listen: Effect.Effect<void> }>()(
+class Listener extends Context.Service<Listener, { listen(ownerId: string): Effect.Effect<void> }>()(
   'pixling-proxy/runtimes/live/Listener',
 ) {}
 
@@ -88,11 +89,9 @@ const LiveListener = (id: string) =>
         Effect.tryPromise(async () => host.deliver(id, userMessageForAgent(texts, session))).pipe(
           Effect.tap(() => Effect.sync(() => host.active?.(id))),
         );
-      yield* Effect.addFinalizer(() => daemons.stop(RECEIVER));
       return Listener.of({
-        listen: Effect.gen(function* () {
-          // The plugin lives as long as the host, so the receiver is a plain child process.
-          yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false });
+        listen: Effect.fnUntraced(function* (ownerId: string) {
+          yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false, ownerId });
           if (config.receive) {
             yield* relay(deliver).pipe(
               Effect.provideContext(context),
@@ -143,6 +142,9 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
       ),
     ),
   );
+  // A reload can start a new plugin for the same key before this one's cleanup finishes.
+  const ownerId = randomUUID();
+  const shutdown = new AbortController();
   const open = new Map<string, Promise<void>>();
   // Sessions started with `listen: true` (interactive, not one-shot `unattended` runs).
   const listening = new Set<string>();
@@ -160,82 +162,106 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
   // one text before the next, so each session's texts go one at a time, in order; and
   // a session may close right after its last reply (a short run), which must still arrive.
   const showing = new Map<string, Promise<unknown>>();
-  const shown = () => Promise.allSettled(showing.values());
+  const closing = new Set<Promise<void>>();
 
   const inSession = <A, E>(
     id: string,
     program: Effect.Effect<A, E, SessionServices>,
     fallback: A,
     signal?: AbortSignal,
-  ): Promise<A> =>
-    runtime
-      .runPromise(
-        program.pipe(
-          Effect.provide(Sessions.get(id)),
-          Effect.catchCause((cause) =>
-            Effect.logInfo(`${host.namespace} ${id} failed: ${describeFailure(cause)}`).pipe(Effect.as(fallback)),
+  ): Promise<A> => {
+    if (signal?.aborted) return Promise.resolve(fallback);
+    return (
+      runtime
+        .runPromise(
+          program.pipe(
+            Effect.provide(Sessions.get(id)),
+            Effect.catchCause((cause) =>
+              Effect.logInfo(`${host.namespace} ${id} failed: ${describeFailure(cause)}`).pipe(Effect.as(fallback)),
+            ),
           ),
-        ),
-        signal ? { signal } : undefined,
-      )
-      // Interrupted: the host got its answer elsewhere, or is shutting down.
-      .catch(() => fallback);
+          signal ? { signal } : undefined,
+        )
+        // Interrupted: the host got its answer elsewhere, or is shutting down.
+        .catch(() => fallback)
+    );
+  };
 
   const show = (id: string, program: Effect.Effect<void, never, SessionServices>): Promise<void> => {
     const started = open.get(id);
     if (!started) return Promise.resolve();
-    const next = Promise.allSettled([started, showing.get(id)]).then(() => inSession(id, program, undefined));
+    const next = Promise.allSettled([started, showing.get(id)]).then(() =>
+      inSession(id, program, undefined, shutdown.signal),
+    );
     showing.set(id, next);
     return next;
   };
 
   const config = loadConfig();
 
-  // A host may never say a session ended: one left alone stops listening, and holds
-  // no process, until something happens in it again.
+  // A quiet session stops listening but the hub can still watch its host for exit.
   const touch = (id: string): void => {
     clearTimeout(idleTimers.get(id));
     if (!config.idleCloseMs || !open.has(id)) return;
-    const timer = setTimeout(() => void close(id, { stow: false }), config.idleCloseMs);
+    const timer = setTimeout(() => void close(id, 'idle'), config.idleCloseMs);
     timer.unref?.();
     idleTimers.set(id, timer);
   };
 
-  const close = (id: string, { stow = false }: { readonly stow?: boolean } = {}): Promise<void> => {
+  const close = (id: string, reason: 'idle' | 'release' | 'stow'): Promise<void> => {
     clearTimeout(idleTimers.get(id));
     idleTimers.delete(id);
     unreached.delete(id);
     retrying.delete(id);
-    const wasListening = listening.delete(id);
-    const wasIdleClosed = stow ? idleClosed.delete(id) : false;
-    if (!stow && wasListening) idleClosed.add(id);
-    const shouldStow = stow && config.stowOnExit && (wasListening || wasIdleClosed);
-    // What still waits goes first, whatever the time. `show` needs the session open.
+    const interactive = listening.delete(id) || idleClosed.delete(id);
+    const watch = reason === 'idle' && interactive && config.stowOnExit;
+    if (watch) idleClosed.add(id);
+    // What still waits goes first. `show` needs the session open.
     const pending = open.has(id) ? show(id, showPending({ force: true })) : showing.get(id);
-    const wasOpen = open.delete(id);
-    if (!wasOpen) {
-      if (!shouldStow) return Promise.resolve();
-      return inSession(
-        id,
-        stowResident().pipe(Effect.timeoutOption(STOW_ON_EXIT_TIMEOUT), Effect.asVoid),
-        undefined,
-      ).then(async () => {
-        if (open.has(id)) return;
-        await runtime.runPromise(Sessions.invalidate(id)).catch(() => {});
-      });
-    }
+    if (!open.delete(id) && !interactive) return Promise.resolve();
     for (const asked of asking.get(id) ?? []) asked.abort();
-    return Promise.allSettled(pending ? [pending] : []).then(async () => {
-      // Started again meanwhile: the session is in use.
-      if (open.has(id)) return;
+    const done = Promise.resolve(pending).then(async () => {
+      // A restart or explicit close supersedes an idle timeout.
+      if (open.has(id) || (watch && !idleClosed.has(id))) return;
       showing.delete(id);
-      if (shouldStow) {
-        await inSession(id, stowResident().pipe(Effect.timeoutOption(STOW_ON_EXIT_TIMEOUT), Effect.asVoid), undefined);
-        // Re-check after awaiting stow: a concurrent `start(id)` owns the session now.
+      let retryStow = false;
+      if (interactive && reason === 'stow' && config.stowOnExit) {
+        retryStow = !(await inSession(
+          id,
+          CurrentSession.use((session) =>
+            withReceiverLock(
+              session,
+              Effect.suspend(() => {
+                const owner = currentReceiver(session)?.ownerId;
+                return owner && owner !== ownerId ? Effect.succeed(true) : stowResident();
+              }),
+            ),
+          ).pipe(Effect.timeoutOrElse({ duration: STOW_ON_EXIT_TIMEOUT, orElse: () => Effect.succeed(false) })),
+          false,
+          shutdown.signal,
+        ));
         if (open.has(id)) return;
       }
-      await runtime.runPromise(Sessions.invalidate(id)).catch(() => {});
+      // The relay belongs to the session scope. The registration can outlive it.
+      if (interactive) {
+        await inSession(
+          id,
+          Effect.gen(function* () {
+            const daemons = yield* Daemons;
+            const store = yield* SessionStore;
+            if (watch && (yield* store.isBound)) {
+              yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false, watchOnly: true, ownerId });
+            } else {
+              yield* daemons.stop(RECEIVER, ownerId, retryStow);
+            }
+          }),
+          undefined,
+        );
+      }
+      if (!open.has(id)) await runtime.runPromise(Sessions.invalidate(id)).catch(() => {});
     });
+    closing.add(done);
+    return done.finally(() => closing.delete(done));
   };
 
   return {
@@ -260,9 +286,10 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
           else unreached.delete(id);
           if (state !== 'onDesk' || !listen) return;
           const listener = yield* Listener;
-          yield* listener.listen;
+          yield* listener.listen(ownerId);
         }),
         undefined,
+        shutdown.signal,
       );
       open.set(id, started);
       touch(id);
@@ -308,31 +335,25 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
 
     // Stops listening for session `id`, ending the wait in progress so the host can
     // exit, once what the agent said has been shown. Withdraws what it was asking.
-    close,
+    close: (id: string, { stow = false }: { readonly stow?: boolean } = {}) => close(id, stow ? 'stow' : 'release'),
 
-    closeAll({ stow = false }: { readonly stow?: boolean } = {}): Promise<void> {
-      for (const timer of idleTimers.values()) clearTimeout(timer);
-      idleTimers.clear();
-      const ids = [...open.keys()];
-      const toStow =
-        stow && config.stowOnExit ? [...new Set([...ids.filter((id) => listening.has(id)), ...idleClosed])] : [];
-      for (const id of ids) {
-        void show(id, showPending({ force: true }));
-        for (const asked of asking.get(id) ?? []) asked.abort();
-      }
-      open.clear();
-      listening.clear();
-      idleClosed.clear();
-      return shown().then(async () => {
-        if (toStow.length) {
-          await Promise.allSettled(
-            toStow.map((id) =>
-              inSession(id, stowResident().pipe(Effect.timeoutOption(STOW_ON_EXIT_TIMEOUT), Effect.asVoid), undefined),
-            ),
-          );
-        }
-        await runtime.dispose().catch(() => {});
+    closeAll({
+      stow = false,
+      timeoutMs,
+    }: { readonly stow?: boolean; readonly timeoutMs?: number } = {}): Promise<void> {
+      for (const id of [...open.keys(), ...idleClosed]) void close(id, stow ? 'stow' : 'release');
+      const done = Promise.allSettled(closing).then(() => runtime.dispose().catch(() => {}));
+      if (timeoutMs === undefined) return done;
+      // One budget covers ensure, all queued messages, stow and disposal. Let cleanup
+      // finish even if a slow CLI takes longer to terminate than the host can wait.
+      let timer: ReturnType<typeof setTimeout>;
+      const deadline = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          shutdown.abort();
+          resolve();
+        }, timeoutMs);
       });
+      return Promise.race([done, deadline]).finally(() => clearTimeout(timer));
     },
   };
 };

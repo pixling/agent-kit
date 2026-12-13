@@ -23,9 +23,10 @@ import type { Desk } from '../../pixling/Desk.ts';
 import { hostGone, type SessionExtension } from '../base.ts';
 import { Daemons, DaemonsLive, RECEIVER } from '../Daemons.ts';
 import { PROMPT_OPTIONAL_SECONDS } from './budgets.ts';
+import { currentReceiver, withReceiverLock } from '../ReceiverHub.ts';
 import { forgetOldSessions, lastActive, SessionLocks, sessionFiles } from '../SessionFiles.ts';
 import { log } from '../log.ts';
-import { nodeRuntime } from '../process.ts';
+import { isHostAlive, nodeRuntime } from '../process.ts';
 import { HookHost, type HookInput, type HookOutput, NOTHING } from './HookHost.ts';
 import { lastAssistantText, startReading, transcriptActivities, untilWritten } from './transcript.ts';
 
@@ -50,18 +51,33 @@ const wantsTools = Effect.gen(function* () {
 
 // Starts what lets the user write to the resident. Safe to run again: each daemon is
 // held by a lock, so a running one is left alone.
-const listen = Effect.fn('hook.listen')(function* (input: HookInput) {
+const listen = Effect.fn('hook.listen')(function* (input: HookInput, takeover = false) {
   const host = yield* HookHost;
   const daemons = yield* Daemons;
   const hostPid = yield* host.pid;
-  yield* daemons.start(RECEIVER, { hostPid });
-  if (host.onSessionStart) yield* host.onSessionStart({ sessionId: input.sessionId, hostPid });
+  const session = yield* CurrentSession;
+  yield* withReceiverLock(
+    session,
+    Effect.gen(function* () {
+      const current = currentReceiver(session);
+      // A late Stop from the old host must not reclaim a transferred session.
+      if (
+        !takeover &&
+        current?.hostPid &&
+        current.hostPid !== hostPid &&
+        isHostAlive(current.hostPid, current.hostStartedAt)
+      )
+        return;
+      yield* daemons.start(RECEIVER, { hostPid });
+      if (host.onSessionStart) yield* host.onSessionStart({ sessionId: input.sessionId, hostPid });
+    }),
+  );
 });
 
 // Binds the resident and starts what lets the user write to it.
 const connect = Effect.fn('hook.connect')(function* (input: HookInput, unattended: boolean) {
   const state = yield* ensureResident();
-  if (state === 'onDesk' && !unattended) yield* listen(input);
+  if (state === 'onDesk' && !unattended) yield* listen(input, true);
   return state;
 });
 
@@ -302,14 +318,24 @@ const sessionEnd = Effect.fn('hook.sessionEnd')(function* (input: HookInput, una
   const daemons = yield* Daemons;
   const locks = yield* SessionLocks;
   yield* Effect.logInfo(`session-end reason=${input.reason ?? ''}`);
-  if (host.onSessionEnd) yield* host.onSessionEnd;
-  yield* locks.stopHolder('waiter');
-  // Stow before removing the hub entry: if the host cuts SessionEnd short before stow
-  // finishes, the hub still sees the host exit and stows as fallback.
-  if (config.stowOnExit && !unattended) {
-    yield* stowResident().pipe(Effect.timeoutOption('1 second'));
-  }
-  yield* daemons.stop(RECEIVER);
+  if (unattended) return NOTHING;
+  const session = yield* CurrentSession;
+  const pid = yield* host.pid;
+  yield* withReceiverLock(
+    session,
+    Effect.gen(function* () {
+      const entry = currentReceiver(session);
+      if (entry?.hostPid && (pid !== entry.hostPid || !isHostAlive(pid, entry.hostStartedAt))) return;
+      if (host.onSessionEnd) yield* host.onSessionEnd;
+      yield* locks.stopHolder('waiter');
+      // Leave the watch in place while SessionEnd runs. The hub gets one bounded
+      // attempt if the hook fails or the host cuts it short.
+      const done =
+        !config.stowOnExit ||
+        (yield* stowResident().pipe(Effect.timeoutOption('1 second'), Effect.map(Option.getOrElse(() => false))));
+      yield* daemons.stop(RECEIVER, undefined, !done);
+    }),
+  );
   return NOTHING;
 });
 

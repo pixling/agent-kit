@@ -4,6 +4,7 @@ import { Effect, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { hostGone } from '../src/runtimes/base.ts';
 import { findHostPid, isHostAlive, startedAt, startedAtBatch } from '../src/runtimes/process.ts';
+import { makeHostAliveCheck, entryExpiredReason } from '../src/runtimes/ReceiverHub.ts';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,6 +70,15 @@ describe('startedAt and isHostAlive', () => {
     assert.strictEqual(startedAt(process.pid), utc);
     assert.strictEqual(startedAtBatch([process.pid]).get(process.pid), utc);
     assert.isTrue(isHostAlive(process.pid, utc));
-    assert.isFalse(isHostAlive(process.pid, 'Mon Jan  1 00:00:00 1970'));
+    const entry = {
+      namespace: 'codex',
+      key: 'reused',
+      hostPid: process.pid,
+      hostStartedAt: 'Mon Jan  1 00:00:00 1970',
+      idleCloseMs: 0,
+      registeredAt: Date.now(),
+    };
+    assert.isFalse(isHostAlive(process.pid, entry.hostStartedAt));
+    assert.strictEqual(entryExpiredReason(entry, Date.now(), makeHostAliveCheck([entry], true)), 'hostExited');
   });
 });

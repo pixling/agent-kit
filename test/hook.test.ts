@@ -1417,6 +1417,53 @@ test('codex session-end stows the bound resident by default', () => {
   assert.equal(stow[stow.indexOf('--to') + 1], `client:codex/${sid}`);
 });
 
+test('late session-end cannot stow a session resumed by a new host', () => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-transfer-'));
+  const env = { XDG_CACHE_HOME: cache };
+  const start = (pid: number) =>
+    run(
+      'claude-code',
+      'session-start',
+      { session_id: sid },
+      { 'resident ensure': ENSURED },
+      { ...env, CLAUDE_PID: String(pid) },
+    );
+  start(process.pid);
+  start(process.ppid);
+  const end = (pid: number) =>
+    run('claude-code', 'session-end', { session_id: sid }, {}, { ...env, CLAUDE_PID: String(pid) });
+  run(
+    'claude-code',
+    'stop',
+    { session_id: sid, last_assistant_message: 'Done' },
+    {},
+    { ...env, CLAUDE_PID: String(process.pid) },
+  );
+  const old = end(process.pid);
+  assert.ok(!old.calls.some((c) => c[1] === 'stow'));
+  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+  assert.equal(JSON.parse(fs.readFileSync(entry, 'utf8')).hostPid, process.ppid);
+  assert.ok(end(process.ppid).calls.some((c) => c[1] === 'stow'));
+});
+
+test('failed session-end stow gets one bounded retry from the hub', () => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-retry-'));
+  const env = { XDG_CACHE_HOME: cache };
+  run('codex', 'session-start', { session_id: sid }, { 'resident ensure': ENSURED }, env);
+  const end = run(
+    'codex',
+    'session-end',
+    { session_id: sid },
+    { 'resident stow': { exit: 5, error: { code: 'rejected' } } },
+    env,
+  );
+  assert.ok(end.calls.some((c) => c[1] === 'stow'));
+  const marker = path.join(cache, 'pixling-proxy', 'codex', sid, 'stowed.json');
+  for (let i = 0; i < 100 && !fs.existsSync(marker); i++)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  assert.ok(fs.existsSync(marker));
+});
+
 test('session-start with receive=0 still registers a host-exit watch entry when stowOnExit is on', () => {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-watch-only-'));
   const env = { XDG_CACHE_HOME: cache, PIXLING_PROXY_RECEIVE: '0' };

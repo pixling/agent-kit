@@ -21,7 +21,13 @@ tilting its head at a question, turn reactions on in the settings
 | Your reply to the agent | Any time. The proxy queues it into the session with `codex queue`, and an idle TUI session starts a turn for it. Anything still unread goes with your next prompt (`UserPromptSubmit`) |
 | What the agent writes | As it goes: the commentary before each tool call (`PreToolUse`, read from the session file in a detached process so Codex does not wait), and the reply at the end of the turn (`Stop`). `show` in the settings decides which of it shows. Tool names come from `PreToolUse` |
 | Permission prompts | Asked on the resident (`PermissionRequest`). No answer in time: Codex asks as usual |
-| Auto-stow on exit | On by default (`stowOnExit`). Puts the resident away immediately on `SessionEnd`, and within a couple of seconds via the shared host watcher if the Codex process exits or is force-killed (`SIGKILL` / closed terminal) |
+| Auto-stow on exit | On by default (`stowOnExit`). Puts the resident away on `SessionEnd` or when the process hosting the session exits |
+
+With the shared Codex app server, closing a terminal disconnects the client.
+The resident stays until Codex ends the session. In Codex CLI 0.177.4 with the
+default settings this took about a minute after the last client left.
+With `codex --no-daemon`, the session ends on exit and the proxy can also detect
+a force-killed host within a couple of seconds.
 
 `codex exec` runs get no resident (see `unattended`).
 

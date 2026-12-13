@@ -122,8 +122,26 @@ test('the shared hub multiplexes multiple sessions over one pixling child and ex
     fs.rmSync(entryPath('antigravity', 'ses_a'));
     await waitFor(() => readCalls().some((c) => c.includes('--remove') && c.includes('ses_a')));
 
-    // Removing the last entry lets the hub exit cleanly on its own.
-    fs.rmSync(entryPath('antigravity', 'ses_b'));
+    // The last receiver going idle releases the multiplex child. Waking it
+    // while the watcher is still active must start a fresh child.
+    const file = entryPath('antigravity', 'ses_b');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), receive: false, stowOnExit: true }),
+    );
+    const muxPid = Number(muxSpawns[0][2]);
+    assert.ok(muxPid > 0);
+    await waitFor(() => {
+      try {
+        process.kill(muxPid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ESRCH';
+      }
+    });
+    writeEntry('ses_b');
+    await waitFor(() => readCalls().filter((c) => c[1] === 'receive-multiplex').length === 2);
+    fs.rmSync(file);
     const code = await new Promise<number | null>((resolve) => hub.once('exit', (c) => resolve(c)));
     assert.equal(code, 0);
   } finally {
@@ -380,10 +398,10 @@ test('the shared hub watches host exit without holding inbox when receive=false,
     JSON.stringify({
       namespace: 'claude-code',
       key: 'idle-1',
-      hostPid: process.pid,
+      hostPid: dummyHost.pid,
       idleCloseMs: 1000,
       registeredAt: Date.now() - 10_000,
-      receive: false,
+      receive: true,
       stowOnExit: true,
     }),
   );
@@ -410,7 +428,8 @@ test('the shared hub watches host exit without holding inbox when receive=false,
       .map((line) => JSON.parse(line) as string[]);
 
   try {
-    await waitFor(() => !fs.existsSync(idleFile));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.ok(fs.existsSync(idleFile));
     // Neither entry should have started inbox receive, and idle-1 must not be stowed.
     assert.equal(
       readCalls().some((c) => c[0] === 'inbox'),
@@ -424,8 +443,10 @@ test('the shared hub watches host exit without holding inbox when receive=false,
     const code = await new Promise<number | null>((resolve) => hub.once('exit', (c) => resolve(c)));
     assert.equal(code, 0);
     const stows = readCalls().filter((c) => c[0] === 'resident' && c[1] === 'stow');
-    assert.equal(stows.length, 1);
-    assert.equal(stows[0][stows[0].indexOf('--to') + 1], 'client:claude-code/watch-only');
+    assert.deepEqual(stows.map((c) => c[c.indexOf('--to') + 1]).sort(), [
+      'client:claude-code/idle-1',
+      'client:claude-code/watch-only',
+    ]);
   } finally {
     if (dummyHost.exitCode === null) dummyHost.kill('SIGKILL');
     if (hub.exitCode === null) hub.kill('SIGTERM');

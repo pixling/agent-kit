@@ -7,7 +7,14 @@ import { Context, Effect, Layer } from 'effect';
 import { CurrentSession, ProxyConfig, Receiver, SessionStore } from '../core/services.ts';
 import { log } from './log.ts';
 import { nodeRuntime, startedAt } from './process.ts';
-import { HUB_LOCK, RECEIVER_HUB_DIR, registerHubEntry, removeHubEntry } from './ReceiverHub.ts';
+import {
+  currentReceiver,
+  withReceiverLock,
+  HUB_LOCK,
+  RECEIVER_HUB_DIR,
+  registerHubEntry,
+  removeHubEntry,
+} from './ReceiverHub.ts';
 import { deskLocks, SessionLocks } from './SessionFiles.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -38,11 +45,13 @@ export class Daemons extends Context.Service<
         // Outlive the caller. A hook exits right away, so its daemons are detached;
         // a plugin living in the host process keeps them as plain children.
         readonly detached?: boolean;
+        readonly ownerId?: string;
+        readonly watchOnly?: boolean;
         // Arguments after <namespace> <key> <hostPid>.
         readonly extra?: ReadonlyArray<string>;
       },
     ): Effect.Effect<void>;
-    stop(daemon: Daemon): Effect.Effect<void>;
+    stop(daemon: Daemon, ownerId?: string, retryStow?: boolean): Effect.Effect<void>;
   }
 >()('pixling-proxy/runtimes/Daemons') {}
 
@@ -55,13 +64,16 @@ const DaemonsOnly = Layer.effect(Daemons)(
     const locks = yield* SessionLocks;
     const config = yield* ProxyConfig;
     return Daemons.of({
-      start: Effect.fn('Daemons.start')(function* (daemon, { hostPid, detached = true, extra = [] }) {
+      start: Effect.fn('Daemons.start')(function* (
+        daemon,
+        { hostPid, detached = true, extra = [], ownerId, watchOnly },
+      ) {
         const isReceiverHub = daemon.hub?.dir === RECEIVER_HUB_DIR;
         const watchForStow = isReceiverHub && config.stowOnExit && (hostPid ?? 0) > 0;
         if ((!config.receive && !watchForStow) || (yield* store.isStowed)) return;
         if (daemon.hub) {
           const hostStartedAt = hostPid ? startedAt(hostPid) || undefined : undefined;
-          yield* registerHubEntry(
+          const registration = registerHubEntry(
             {
               namespace: session.namespace,
               key: session.key,
@@ -71,12 +83,22 @@ const DaemonsOnly = Layer.effect(Daemons)(
               // hook hosts (`detached: true`) rely on the hub to expire quiet sessions.
               idleCloseMs: detached ? config.idleCloseMs : 0,
               registeredAt: Date.now(),
-              receive: config.receive,
+              receive: config.receive && !watchOnly,
+              ownerId,
               stowOnExit: isReceiverHub ? config.stowOnExit : false,
               ...(extra.length ? { extra } : {}),
             },
             daemon.hub.dir,
           );
+          if (ownerId) {
+            yield* withReceiverLock(
+              session,
+              Effect.suspend(() => {
+                if (watchOnly && currentReceiver(session)?.ownerId !== ownerId) return Effect.void;
+                return registration;
+              }),
+            );
+          } else yield* registration;
           const hubLocks = deskLocks();
           if (yield* hubLocks.lock(daemon.hub.lock)) {
             const child = yield* Effect.sync(() => {
@@ -111,9 +133,18 @@ const DaemonsOnly = Layer.effect(Daemons)(
         yield* locks.handOver(daemon.lock, child.pid);
         yield* Effect.logInfo(`${session.selector} ${daemon.lock} started ${child.pid} host=${hostPid ?? 0}`);
       }),
-      stop: Effect.fn('Daemons.stop')(function* (daemon) {
+      stop: Effect.fn('Daemons.stop')(function* (daemon, ownerId, retryStow) {
         if (daemon.hub) {
-          yield* removeHubEntry(session.namespace, session.key, daemon.hub.dir);
+          const dir = daemon.hub.dir;
+          const release = Effect.gen(function* () {
+            const entry = dir === RECEIVER_HUB_DIR ? currentReceiver(session) : undefined;
+            if (ownerId && entry?.ownerId !== ownerId) return;
+            if (retryStow && entry?.stowOnExit && !(yield* store.isStowed)) {
+              yield* registerHubEntry({ ...entry, receive: false, retryStow: true });
+            } else yield* removeHubEntry(session.namespace, session.key, dir);
+          });
+          if (ownerId) yield* withReceiverLock(session, release);
+          else yield* release;
         }
         const pid = yield* locks.stopHolder(daemon.lock);
         if (pid) yield* Effect.logInfo(`${session.selector} stopping ${daemon.lock} ${pid}`);

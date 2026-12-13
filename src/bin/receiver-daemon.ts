@@ -23,6 +23,8 @@ import { RECEIVER } from '../runtimes/Daemons.ts';
 import { log } from '../runtimes/log.ts';
 import { alive } from '../runtimes/process.ts';
 import {
+  currentReceiver,
+  withReceiverLock,
   entryExpiredReason,
   HUB_LOCK,
   type HubEntry,
@@ -115,11 +117,23 @@ const runHub = (): void => {
     pendingStows++;
     clearTimer(emptyTimer);
     emptyTimer = null;
-    const program = stowResident({ requireBound: false }).pipe(
-      Effect.timeoutOption(STOW_TIMEOUT),
-      Effect.provide(sessionFiles({ namespace: entry.namespace, key: entry.key, author: '' })),
-      Effect.ignore,
-    );
+    const program = withReceiverLock(
+      entry,
+      Effect.gen(function* () {
+        const current = currentReceiver(entry);
+        if (
+          !current ||
+          current.hostPid !== entry.hostPid ||
+          current.hostStartedAt !== entry.hostStartedAt ||
+          current.registeredAt !== entry.registeredAt ||
+          current.ownerId !== entry.ownerId ||
+          current.retryStow !== entry.retryStow
+        )
+          return;
+        yield* removeHubEntry(entry.namespace, entry.key);
+        yield* stowResident({ requireBound: false }).pipe(Effect.timeoutOption(STOW_TIMEOUT));
+      }),
+    ).pipe(Effect.provide(sessionFiles({ namespace: entry.namespace, key: entry.key, author: '' })), Effect.ignore);
     void getStowRuntime()
       .runPromise(program)
       .catch(() => {})
@@ -216,6 +230,7 @@ const runHub = (): void => {
     });
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
+      if (multiplexChild !== child) return;
       multiplexBuffer += chunk;
       let nl = multiplexBuffer.indexOf('\n');
       while (nl >= 0) {
@@ -322,8 +337,18 @@ const runHub = (): void => {
     tracked.delete(id);
   };
 
+  const releaseMultiplex = () => {
+    clearTimer(multiplexRestartTimer);
+    multiplexRestartTimer = null;
+    const child = multiplexChild;
+    multiplexChild = null;
+    child?.stdin?.end();
+    child?.kill('SIGTERM');
+  };
+
   const maybeScheduleEmptyExit = () => {
     if (shuttingDown) return;
+    if (!hasReceivers()) releaseMultiplex();
     if (tracked.size > 0 || pendingStows > 0) {
       clearTimer(emptyTimer);
       emptyTimer = null;
@@ -357,13 +382,15 @@ const runHub = (): void => {
     const toStow: HubEntry[] = [];
     for (const entry of diskEntries) {
       const expired = entryExpiredReason(entry, now, checkAlive);
-      if (expired) {
-        log(`receiver ${entry.namespace}/${entry.key} expired (${expired})`);
+      const id = pairKey(entry.namespace, entry.key);
+      if (entry.stowOnExit && (entry.retryStow || expired === 'hostExited')) {
+        toStow.push(entry);
+      } else if (expired === 'idle' && entry.stowOnExit && entry.hostPid > 0) {
+        // Leave the registration intact so a later turn can wake it.
+        desired.set(id, { ...entry, receive: false });
+      } else if (expired) {
         dropEntryFile(entry.namespace, entry.key);
-        if (expired === 'hostExited' && entry.stowOnExit) toStow.push(entry);
-        continue;
-      }
-      desired.set(pairKey(entry.namespace, entry.key), entry);
+      } else desired.set(id, entry);
     }
 
     for (const id of tracked.keys()) {
@@ -400,22 +427,12 @@ const runHub = (): void => {
     if (shuttingDown) return;
     shuttingDown = true;
     clearTimer(emptyTimer);
-    clearTimer(multiplexRestartTimer);
     clearTimer(stowRuntimeIdleTimer);
     clearInterval(sweepTimer);
     clearInterval(hostCheckTimer);
     watcher?.close();
     for (const id of tracked.keys()) stopHold(id);
-    if (multiplexChild) {
-      const child = multiplexChild;
-      multiplexChild = null;
-      try {
-        child.stdin?.end();
-        child.kill('SIGTERM');
-      } catch {
-        // Already exited.
-      }
-    }
+    releaseMultiplex();
     Effect.runSync(deskLocks().unlock(HUB_LOCK));
     log(`receiver hub exiting (pid ${process.pid})`);
     const runtime = stowRuntime;

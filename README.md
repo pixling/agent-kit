@@ -64,10 +64,15 @@ variables):
 | `unattended` | `false` | Also bind a resident in non-interactive runs (`claude -p`, SDK workers, `codex exec`, `pi -p`, `agy -p`). Off, so workers started by an agent do not fill the desk. Environment: `PIXLING_PROXY_UNATTENDED=1` |
 | `language` | from `LC_ALL`, `LC_MESSAGES` or `LANG` | `en`, `ja`, `zh-Hant` or `ko`, for the permission question |
 | `turnEndWaitMs` | `0` (Antigravity: 59 min) | Codex and Antigravity: hold each turn open this long for your answer on the resident (`0` turns waiting off). Limits: 600 s on Codex (`Stop`), 59 min under the 3600 s hook timeout on Antigravity (`PostInvocation`) |
-| `idleCloseMs` | 6 hours | A session with no activity for this long stops listening until its next activity (the shared receiver hub exits once no active sessions remain). Claude Code's wake-up lasts 6 hours too. `0`: never |
+| `idleCloseMs` | 6 hours | A session with no activity for this long stops listening until its next activity (the shared hub keeps watching for host exit when auto-stow is enabled). Claude Code's wake-up lasts 6 hours too. `0`: never |
 | `codexQueue` | `true` | Codex only: relay your messages into the session with `codex queue`, which wakes an idle TUI session. Off: they arrive with your next prompt |
 
 A value that does not fit (`"permissionWaitMs": "soon"`) keeps its default.
+
+With `stowOnExit` on (the default), a session's resident is put away automatically
+when its session ends or its host exits. Stowing removes that placed copy, including
+its group memberships and links. Resuming the same session ID leaves it stowed.
+Set `stowOnExit` to `false` before starting to keep the copy and its links.
 
 ### Reactions and voice
 
@@ -144,9 +149,7 @@ What each host has to show:
 | dsh | `dsh plugin --profile web remove @pixling/dsh-proxy` |
 | Antigravity CLI | `agy plugin uninstall pixling-proxy` |
 
-With `stowOnExit` on (the default), a session's resident is put away automatically
-when its session ends or its host exits; any residents still on your desk stay until
-you put them away. `rm -rf ~/.cache/pixling-proxy ~/.config/pixling/proxy.json`
+`rm -rf ~/.cache/pixling-proxy ~/.config/pixling/proxy.json`
 removes the proxy's memory and settings.
 
 ## Skills

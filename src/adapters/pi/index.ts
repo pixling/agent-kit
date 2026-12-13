@@ -54,8 +54,8 @@ export const piProxy = (extension?: SessionExtension) =>
     let listen = false;
     let lastText: string | undefined;
 
-    // pi waits for its handlers, so none of them waits for Pixling. Each session's texts
-    // still show in order, and closing lets them finish.
+    // pi waits for its handlers. Only shutdown waits for Pixling, so the last reply
+    // can finish without holding up the next session indefinitely.
     pi.on('session_start', (_ev, ctx) => {
       const config = loadConfig();
       // print and json runs (including subagents pi starts) have nobody to talk to:
@@ -102,7 +102,7 @@ export const piProxy = (extension?: SessionExtension) =>
     pi.on('session_shutdown', (ev) => {
       lastText = undefined;
       // `/reload` rebuilds extensions for the same session: keep its resident on the desk.
-      const closing = live?.closeAll({ stow: ev?.reason !== 'reload' });
+      const closing = live?.closeAll({ stow: ev?.reason !== 'reload', timeoutMs: 2000 });
       live = null;
       return closing;
     });

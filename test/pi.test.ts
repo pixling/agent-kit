@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-pi-test-'));
@@ -23,6 +23,8 @@ Object.assign(process.env, {
 });
 
 const { default: extension } = await import('../src/adapters/pi/index.ts');
+const { readHubEntries } = await import('../src/runtimes/ReceiverHub.ts');
+const entry = (id: string) => readHubEntries().find((e) => e.namespace === 'pi' && e.key === id);
 const calls = () =>
   fs
     .readFileSync(log, 'utf8')
@@ -140,14 +142,18 @@ test('session_shutdown keeps the resident on /reload and when stowOnExit is off'
 });
 
 test('idle timeout does not stow, but a later session_shutdown still stows', async () => {
-  process.env.PIXLING_PROXY_IDLE_CLOSE_MS = '150';
+  process.env.PIXLING_PROXY_IDLE_CLOSE_MS = '300';
+  process.env.PIXLING_PROXY_RECEIVE = '1';
   try {
     const { emit, ctx } = load();
     const c = ctx('tui', 'pi-idle-then-quit');
     await emit('session_start', { reason: 'startup' }, c);
     await until(() => calls().some((x) => x[1] === 'ensure' && x.includes('pi-idle-then-quit')));
     const beforeIdle = calls().length;
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await until(() => entry('pi-idle-then-quit')?.receive === true);
+    await until(() => entry('pi-idle-then-quit')?.receive === false);
+    assert.equal(entry('pi-idle-then-quit')?.stowOnExit, true);
+    assert.equal(entry('pi-idle-then-quit')?.hostPid, process.pid);
     assert.equal(
       calls()
         .slice(beforeIdle)
@@ -162,7 +168,98 @@ test('idle timeout does not stow, but a later session_shutdown still stows', asy
         .some((x) => x[0] === 'resident' && x[1] === 'stow' && x.includes('client:pi/pi-idle-then-quit')),
       'subsequent quit still stows an idle-closed session',
     );
+    assert.equal(entry('pi-idle-then-quit'), undefined);
   } finally {
     delete process.env.PIXLING_PROXY_IDLE_CLOSE_MS;
+    process.env.PIXLING_PROXY_RECEIVE = '0';
   }
 });
+
+test('reload releases the idle watch without stowing', async () => {
+  process.env.PIXLING_PROXY_IDLE_CLOSE_MS = '200';
+  process.env.PIXLING_PROXY_RECEIVE = '1';
+  try {
+    const { emit, ctx } = load();
+    const id = 'pi-idle-reload';
+    const c = ctx('tui', id);
+    await emit('session_start', { reason: 'startup' }, c);
+    await until(() => entry(id)?.receive === false);
+    await emit('session_shutdown', { reason: 'reload' }, c);
+    assert.equal(entry(id), undefined);
+    assert.equal(
+      calls().some((x) => x[1] === 'stow' && x.includes(`client:pi/${id}`)),
+      false,
+    );
+  } finally {
+    delete process.env.PIXLING_PROXY_IDLE_CLOSE_MS;
+    process.env.PIXLING_PROXY_RECEIVE = '0';
+  }
+});
+
+test('a late shutdown cannot stow or remove the replacement listener for the same session', async () => {
+  const old = load();
+  const next = load();
+  const id = 'pi-overlapping-reload';
+  const c = old.ctx('tui', id);
+  await old.emit('session_start', { reason: 'startup' }, c);
+  await until(() => !!entry(id)?.ownerId);
+  const first = entry(id)!.ownerId;
+  await next.emit('session_start', { reason: 'reload' }, c);
+  await until(() => !!entry(id)?.ownerId && entry(id)?.ownerId !== first);
+  const replacement = entry(id)!.ownerId;
+  await old.emit('session_shutdown', { reason: 'quit' }, c);
+  assert.equal(
+    calls().some((x) => x[1] === 'stow' && x.includes(`client:pi/${id}`)),
+    false,
+  );
+  assert.equal(entry(id)?.ownerId, replacement);
+  await next.emit('session_shutdown', { reason: 'quit' }, c);
+  assert.equal(entry(id), undefined);
+});
+
+for (const operation of ['resident.ensure', 'message.send']) {
+  test(`shutdown has one two-second budget even with ${operation} pending`, async () => {
+    const { emit, ctx } = load();
+    const id = `pi-slow-${operation}`;
+    const c = ctx('tui', id);
+    const cli = process.env.PIXLING_CLI!;
+    const slow = path.join(dir, `${id}.mjs`);
+    // Hold just this reply in the fake CLI, after it has logged the request.
+    fs.writeFileSync(
+      slow,
+      `#!/usr/bin/env node
+import ${JSON.stringify(pathToFileURL(cli).href)};
+const write = process.stdout.write.bind(process.stdout);
+process.stdout.write = (line) => {
+  if (JSON.parse(line).operation === '${operation}') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3200);
+  return write(line);
+};
+`,
+      { mode: 0o755 },
+    );
+    process.env.PIXLING_CLI = slow;
+    try {
+      await emit('session_start', { reason: 'startup' }, c);
+      await emit('message_end', { message: { role: 'assistant', content: id } }, c);
+      await until(() => calls().some((x) => x[1] === operation.split('.')[1] && x.includes(id)));
+      const start = performance.now();
+      await emit('session_shutdown', { reason: operation === 'resident.ensure' ? 'reload' : 'quit' }, c);
+      const elapsed = performance.now() - start;
+      assert.ok(elapsed < 2400, `pi waited ${elapsed} ms`);
+    } finally {
+      process.env.PIXLING_CLI = cli;
+    }
+    if (operation === 'message.send') {
+      await until(() => entry(id)?.retryStow === true);
+      assert.equal(entry(id)?.receive, false);
+    } else {
+      await emit('session_start', { reason: 'reload' }, c);
+      await until(() => !!entry(id)?.ownerId);
+      const replacement = entry(id)!.ownerId;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(entry(id)?.ownerId, replacement);
+      await emit('session_shutdown', { reason: 'quit' }, c);
+      assert.equal(entry(id), undefined);
+    }
+  }, 10_000);
+}
