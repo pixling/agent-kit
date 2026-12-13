@@ -12,6 +12,7 @@ import {
   observed,
   relay,
   showPending,
+  stowResident,
   turnEnded,
 } from '../../core/Conversation.ts';
 import { loadConfig } from '../../core/config.ts';
@@ -40,6 +41,8 @@ class Listener extends Context.Service<Listener, { readonly listen: Effect.Effec
 
 // Activities kept waiting, the newest ones, should nothing get them to the resident.
 const WAITING_MAX = 200;
+// Never hold up host shutdown for long when stowing a resident on exit.
+const STOW_ON_EXIT_TIMEOUT = '2 seconds';
 
 // A host tells what happens as it happens, so what waits is held here. A permission
 // prompt flushes outside the queue of `show`, so a flush takes its turn here too.
@@ -141,6 +144,11 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
     ),
   );
   const open = new Map<string, Promise<void>>();
+  // Sessions started with `listen: true` (interactive, not one-shot `unattended` runs).
+  const listening = new Set<string>();
+  // Interactive sessions closed on idle timeout: still stowed if the host later closes
+  // or deletes them explicitly.
+  const idleClosed = new Set<string>();
   // Sessions that found no Pixling. Their next start tries again, since Pixling may
   // start long after a host that lives for days.
   const unreached = new Set<string>();
@@ -188,25 +196,45 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
   const touch = (id: string): void => {
     clearTimeout(idleTimers.get(id));
     if (!config.idleCloseMs || !open.has(id)) return;
-    const timer = setTimeout(() => close(id), config.idleCloseMs);
+    const timer = setTimeout(() => void close(id, { stow: false }), config.idleCloseMs);
     timer.unref?.();
     idleTimers.set(id, timer);
   };
 
-  const close = (id: string): void => {
+  const close = (id: string, { stow = false }: { readonly stow?: boolean } = {}): Promise<void> => {
     clearTimeout(idleTimers.get(id));
     idleTimers.delete(id);
     unreached.delete(id);
     retrying.delete(id);
+    const wasListening = listening.delete(id);
+    const wasIdleClosed = stow ? idleClosed.delete(id) : false;
+    if (!stow && wasListening) idleClosed.add(id);
+    const shouldStow = stow && config.stowOnExit && (wasListening || wasIdleClosed);
     // What still waits goes first, whatever the time. `show` needs the session open.
-    if (open.has(id)) void show(id, showPending({ force: true }));
-    if (!open.delete(id)) return;
+    const pending = open.has(id) ? show(id, showPending({ force: true })) : showing.get(id);
+    const wasOpen = open.delete(id);
+    if (!wasOpen) {
+      if (!shouldStow) return Promise.resolve();
+      return inSession(
+        id,
+        stowResident().pipe(Effect.timeoutOption(STOW_ON_EXIT_TIMEOUT), Effect.asVoid),
+        undefined,
+      ).then(async () => {
+        if (open.has(id)) return;
+        await runtime.runPromise(Sessions.invalidate(id)).catch(() => {});
+      });
+    }
     for (const asked of asking.get(id) ?? []) asked.abort();
-    void shown().then(() => {
+    return Promise.allSettled(pending ? [pending] : []).then(async () => {
       // Started again meanwhile: the session is in use.
       if (open.has(id)) return;
       showing.delete(id);
-      return runtime.runPromise(Sessions.invalidate(id)).catch(() => {});
+      if (shouldStow) {
+        await inSession(id, stowResident().pipe(Effect.timeoutOption(STOW_ON_EXIT_TIMEOUT), Effect.asVoid), undefined);
+        // Re-check after awaiting stow: a concurrent `start(id)` owns the session now.
+        if (open.has(id)) return;
+      }
+      await runtime.runPromise(Sessions.invalidate(id)).catch(() => {});
     });
   };
 
@@ -218,6 +246,8 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
     // `listen: false` only shows replies: for runs nobody watches.
     start(id: string, { listen = true } = {}): Promise<void> {
       touch(id);
+      idleClosed.delete(id);
+      if (listen) listening.add(id);
       const known = open.get(id);
       if (known && (!unreached.has(id) || retrying.has(id))) return known;
       retrying.add(id);
@@ -280,12 +310,29 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
     // exit, once what the agent said has been shown. Withdraws what it was asking.
     close,
 
-    closeAll(): void {
+    closeAll({ stow = false }: { readonly stow?: boolean } = {}): Promise<void> {
       for (const timer of idleTimers.values()) clearTimeout(timer);
       idleTimers.clear();
-      for (const id of open.keys()) void show(id, showPending({ force: true }));
+      const ids = [...open.keys()];
+      const toStow =
+        stow && config.stowOnExit ? [...new Set([...ids.filter((id) => listening.has(id)), ...idleClosed])] : [];
+      for (const id of ids) {
+        void show(id, showPending({ force: true }));
+        for (const asked of asking.get(id) ?? []) asked.abort();
+      }
       open.clear();
-      void shown().then(() => runtime.dispose().catch(() => {}));
+      listening.clear();
+      idleClosed.clear();
+      return shown().then(async () => {
+        if (toStow.length) {
+          await Promise.allSettled(
+            toStow.map((id) =>
+              inSession(id, stowResident().pipe(Effect.timeoutOption(STOW_ON_EXIT_TIMEOUT), Effect.asVoid), undefined),
+            ),
+          );
+        }
+        await runtime.dispose().catch(() => {});
+      });
     },
   };
 };

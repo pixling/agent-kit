@@ -24,6 +24,7 @@ tilting its head at a question, turn reactions on in the settings
 | Your reply to the agent | After each reply, `PostInvocation` holds the execution open (up to 59 minutes by default) and continues the conversation with what you write on the resident (`force_continue` + an injected `userMessage`). While the agent is working, `PreInvocation` also picks up messages before the next model call; once the wait ends or is interrupted, unread messages arrive with your next terminal prompt |
 | What the agent writes | As it goes: the text before each tool call (`PreToolUse`, read from the transcript in a detached process so agy does not wait), and the reply when the agent finishes (`PostInvocation`, with `Stop` as fallback). `show` in the settings decides which of it shows. Tool names come from `PreToolUse` |
 | Permission prompts | Not relayed. agy asks as usual |
+| Auto-stow on exit | On by default (`stowOnExit`). `agy` has no `SessionEnd` hook, so the shared host watcher monitors the `agy` process and puts the resident away within a couple of seconds when `agy` exits or is force-killed |
 
 `agy -p` runs, subagent conversations, and `/btw` side questions get no resident (see `unattended`) and never hold open. Whenever Antigravity queues a local wake-up (a background task completion, a subagent reply, a timer, or a prompt you type in the terminal) — or if the resident is stowed or disconnected from Pixling — `PostInvocation` releases the wait immediately so Antigravity can continue without blocking.
 

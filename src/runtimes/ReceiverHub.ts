@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Effect } from 'effect';
-import { alive } from './process.ts';
+import { alive, startedAtBatch } from './process.ts';
 import { cacheBase, lastActive } from './SessionFiles.ts';
 
 const PRIVATE_DIR = 0o700;
@@ -20,9 +20,12 @@ export interface HubEntry {
   readonly namespace: string;
   readonly key: string;
   readonly hostPid: number;
+  readonly hostStartedAt?: string | undefined;
   readonly idleCloseMs: number;
   readonly registeredAt: number;
-  readonly extra?: ReadonlyArray<string>;
+  readonly receive?: boolean | undefined;
+  readonly stowOnExit?: boolean | undefined;
+  readonly extra?: ReadonlyArray<string> | undefined;
 }
 
 export const hubEntriesDir = (hubDir: string = RECEIVER_HUB_DIR): string => path.join(cacheBase(), hubDir, 'entries');
@@ -84,13 +87,18 @@ export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR): HubEntry[] =>
         const extra = Array.isArray(raw.extra)
           ? raw.extra.filter((v): v is string => typeof v === 'string')
           : undefined;
+        const hostStartedAt =
+          typeof raw.hostStartedAt === 'string' && raw.hostStartedAt.length > 0 ? raw.hostStartedAt : undefined;
         entries.push({
           namespace: raw.namespace,
           key: raw.key,
           hostPid: typeof raw.hostPid === 'number' && Number.isFinite(raw.hostPid) ? raw.hostPid : 0,
+          ...(hostStartedAt ? { hostStartedAt } : {}),
           idleCloseMs: typeof raw.idleCloseMs === 'number' && Number.isFinite(raw.idleCloseMs) ? raw.idleCloseMs : 0,
           registeredAt:
             typeof raw.registeredAt === 'number' && Number.isFinite(raw.registeredAt) ? raw.registeredAt : Date.now(),
+          receive: raw.receive !== false,
+          stowOnExit: raw.stowOnExit === true,
           ...(extra && extra.length ? { extra } : {}),
         });
       }
@@ -101,15 +109,35 @@ export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR): HubEntry[] =>
   return entries;
 };
 
+// Builds a liveness predicate for a batch of hub entries. Uses cheap `alive(pid)` by
+// default; when `checkReuse` is true, fetches start times for all live pids that
+// recorded `hostStartedAt` in one batched `ps` call (never one `ps` per entry).
+export const makeHostAliveCheck = (
+  entries: ReadonlyArray<HubEntry>,
+  checkReuse = false,
+): ((pid: number, expectedStart?: string) => boolean) => {
+  if (!checkReuse) return (pid) => alive(pid);
+  const pidsToCheck = entries
+    .filter((entry) => entry.hostPid > 0 && entry.hostStartedAt && alive(entry.hostPid))
+    .map((entry) => entry.hostPid);
+  const starts = startedAtBatch(pidsToCheck);
+  return (pid, expectedStart) => {
+    if (!alive(pid)) return false;
+    if (!expectedStart) return true;
+    const current = starts.get(pid);
+    return !current || current === expectedStart;
+  };
+};
+
 // An entry is retired when its host process has exited, OR when the session has been
 // quiet for `idleCloseMs` (catching long-lived multi-session hosts without SessionEnd).
 export const entryExpiredReason = (
   entry: HubEntry,
   now: number,
-  checkAlive: (pid: number) => boolean = alive,
+  checkAlive: (pid: number, expectedStart?: string) => boolean = (pid) => alive(pid),
   getLastActive: (namespace: string, key: string) => number = (ns, k) => lastActive(ns, k)(),
 ): 'hostExited' | 'idle' | null => {
-  if (entry.hostPid > 0 && !checkAlive(entry.hostPid)) return 'hostExited';
+  if (entry.hostPid > 0 && !checkAlive(entry.hostPid, entry.hostStartedAt)) return 'hostExited';
   if (entry.idleCloseMs > 0) {
     const active = Math.max(entry.registeredAt, getLastActive(entry.namespace, entry.key));
     if (now - active >= entry.idleCloseMs) return 'idle';

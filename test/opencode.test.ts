@@ -201,3 +201,24 @@ test('V2 preserves event order across async root lookup and clears stale text on
     stop();
   }
 });
+
+test('session.deleted stows the resident by default', async () => {
+  await hooks.event({ event: { type: 'session.created', properties: { info: { id: 'ses_del' } } } });
+  const before = calls().length;
+  await hooks.event({ event: { type: 'session.deleted', properties: { info: { id: 'ses_del' } } } });
+  const deadline = Date.now() + 5_000;
+  while (
+    Date.now() < deadline &&
+    !calls()
+      .slice(before)
+      .some((c) => c[0] === 'resident' && c[1] === 'stow' && c.includes('client:opencode/ses_del'))
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(
+    calls()
+      .slice(before)
+      .some((c) => c[0] === 'resident' && c[1] === 'stow' && c.includes('client:opencode/ses_del')),
+  );
+  await hooks.event({ event: { type: 'session.deleted', properties: { info: { id: 'ses_root' } } } });
+});

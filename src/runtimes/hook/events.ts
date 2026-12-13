@@ -11,6 +11,7 @@ import {
   residentDisconnected,
   residentOnDesk,
   showPending,
+  stowResident,
   takeUserMessages,
   turnEnded,
   turnStarted,
@@ -295,14 +296,20 @@ const permission = Effect.fn('hook.permission')(function* (input: HookInput) {
   return answer ? host.permission(answer) : NOTHING;
 });
 
-const sessionEnd = Effect.fn('hook.sessionEnd')(function* (input: HookInput) {
+const sessionEnd = Effect.fn('hook.sessionEnd')(function* (input: HookInput, unattended: boolean) {
   const host = yield* HookHost;
+  const config = yield* ProxyConfig;
   const daemons = yield* Daemons;
   const locks = yield* SessionLocks;
   yield* Effect.logInfo(`session-end reason=${input.reason ?? ''}`);
-  yield* daemons.stop(RECEIVER);
   if (host.onSessionEnd) yield* host.onSessionEnd;
   yield* locks.stopHolder('waiter');
+  // Stow before removing the hub entry: if the host cuts SessionEnd short before stow
+  // finishes, the hub still sees the host exit and stows as fallback.
+  if (config.stowOnExit && !unattended) {
+    yield* stowResident().pipe(Effect.timeoutOption('1 second'));
+  }
+  yield* daemons.stop(RECEIVER);
   return NOTHING;
 });
 

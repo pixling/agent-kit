@@ -98,4 +98,71 @@ test('each assistant message shows as it ends, and the reply is not repeated', a
   const sent = sentNow();
   assert.deepEqual(sent, ['Reading the config first.', 'All set.']);
   await emit('session_shutdown', { reason: 'quit' }, c);
+  const stow = calls()
+    .slice(before)
+    .find((x) => x[0] === 'resident' && x[1] === 'stow');
+  assert.ok(stow, 'session_shutdown(quit) stows resident');
+  assert.equal(stow[stow.indexOf('--to') + 1], 'client:pi/pi-messages');
+});
+
+test('session_shutdown keeps the resident on /reload and when stowOnExit is off', async () => {
+  const { emit, ctx } = load();
+  const cReload = ctx('tui', 'pi-reload');
+  await emit('session_start', { reason: 'startup' }, cReload);
+  await until(() => calls().some((x) => x[1] === 'ensure' && x.includes('pi-reload')));
+  const beforeReload = calls().length;
+  await emit('session_shutdown', { reason: 'reload' }, cReload);
+  assert.equal(
+    calls()
+      .slice(beforeReload)
+      .some((x) => x[0] === 'resident' && x[1] === 'stow'),
+    false,
+    'reload must keep the resident on desk',
+  );
+
+  process.env.PIXLING_PROXY_STOW_ON_EXIT = '0';
+  try {
+    const cOff = ctx('tui', 'pi-no-stow');
+    await emit('session_start', { reason: 'startup' }, cOff);
+    await until(() => calls().some((x) => x[1] === 'ensure' && x.includes('pi-no-stow')));
+    const beforeOff = calls().length;
+    await emit('session_shutdown', { reason: 'quit' }, cOff);
+    assert.equal(
+      calls()
+        .slice(beforeOff)
+        .some((x) => x[0] === 'resident' && x[1] === 'stow'),
+      false,
+      'stowOnExit=false keeps resident on desk',
+    );
+  } finally {
+    delete process.env.PIXLING_PROXY_STOW_ON_EXIT;
+  }
+});
+
+test('idle timeout does not stow, but a later session_shutdown still stows', async () => {
+  process.env.PIXLING_PROXY_IDLE_CLOSE_MS = '150';
+  try {
+    const { emit, ctx } = load();
+    const c = ctx('tui', 'pi-idle-then-quit');
+    await emit('session_start', { reason: 'startup' }, c);
+    await until(() => calls().some((x) => x[1] === 'ensure' && x.includes('pi-idle-then-quit')));
+    const beforeIdle = calls().length;
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(
+      calls()
+        .slice(beforeIdle)
+        .some((x) => x[0] === 'resident' && x[1] === 'stow'),
+      false,
+      'idle close must not stow the resident',
+    );
+    await emit('session_shutdown', { reason: 'quit' }, c);
+    assert.ok(
+      calls()
+        .slice(beforeIdle)
+        .some((x) => x[0] === 'resident' && x[1] === 'stow' && x.includes('client:pi/pi-idle-then-quit')),
+      'subsequent quit still stows an idle-closed session',
+    );
+  } finally {
+    delete process.env.PIXLING_PROXY_IDLE_CLOSE_MS;
+  }
 });

@@ -164,7 +164,9 @@ function applyAs(ctx: Context, name: string, extension: SessionExtension | undef
     return first.outcome;
   });
 
-  ctx.effect(() => () => live.closeAll());
+  ctx.effect(() => () => {
+    void live.closeAll({ stow: true });
+  });
 }
 
 interface DshLlm {

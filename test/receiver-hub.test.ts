@@ -286,3 +286,228 @@ exec ${JSON.stringify(path.join(root, 'test/fake-pixling.mjs'))} "$@"
     if (hub.exitCode === null) hub.kill('SIGTERM');
   }
 }, 20_000);
+
+test('the shared hub stows a resident promptly when its host is force-killed (SIGKILL)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-kill-stow-'));
+  const cache = path.join(dir, 'cache');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  fs.mkdirSync(entriesDir, { recursive: true });
+  const calls = path.join(dir, 'calls.jsonl');
+  fs.writeFileSync(calls, '');
+  const scenario = path.join(dir, 'scenario.json');
+  fs.writeFileSync(scenario, JSON.stringify({ 'inbox receive': { hold: true } }));
+
+  const dummyHost = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' });
+  const entryFile = path.join(entriesDir, `${entryId('antigravity', 'killed-1')}.json`);
+  fs.writeFileSync(
+    entryFile,
+    JSON.stringify({
+      namespace: 'antigravity',
+      key: 'killed-1',
+      hostPid: dummyHost.pid,
+      idleCloseMs: 3600_000,
+      registeredAt: Date.now(),
+      receive: true,
+      stowOnExit: true,
+    }),
+  );
+
+  const hub = spawn(process.execPath, [hubScript, '--hub'], {
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      PIXLING_CLI: path.join(root, 'test/fake-pixling.mjs'),
+      FAKE_LOG: calls,
+      FAKE_SCENARIO: scenario,
+      XDG_CACHE_HOME: cache,
+      XDG_CONFIG_HOME: path.join(dir, 'config'),
+      PIXLING_PROXY_HOST_CHECK_MS: '50',
+    },
+  });
+
+  const readCalls = () =>
+    fs
+      .readFileSync(calls, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as string[]);
+
+  try {
+    await waitFor(() => readCalls().some((c) => c[1] === 'receive' && c.includes('killed-1')));
+    // Force-kill the host process (no hook can run on SIGKILL).
+    dummyHost.kill('SIGKILL');
+    const code = await new Promise<number | null>((resolve) => hub.once('exit', (c) => resolve(c)));
+    assert.equal(code, 0);
+    assert.equal(fs.existsSync(entryFile), false);
+    const stow = readCalls().find((c) => c[0] === 'resident' && c[1] === 'stow');
+    assert.ok(stow, 'hub stowed resident after host SIGKILL');
+    assert.equal(stow[stow.indexOf('--to') + 1], 'client:antigravity/killed-1');
+  } finally {
+    if (dummyHost.exitCode === null) dummyHost.kill('SIGKILL');
+    if (hub.exitCode === null) hub.kill('SIGTERM');
+  }
+}, 20_000);
+
+test('the shared hub watches host exit without holding inbox when receive=false, and does not stow on idle', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-watch-only-'));
+  const cache = path.join(dir, 'cache');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  fs.mkdirSync(entriesDir, { recursive: true });
+  const calls = path.join(dir, 'calls.jsonl');
+  fs.writeFileSync(calls, '');
+  const scenario = path.join(dir, 'scenario.json');
+  fs.writeFileSync(scenario, JSON.stringify({ 'inbox receive': { hold: true } }));
+
+  const dummyHost = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' });
+  const watchFile = path.join(entriesDir, `${entryId('claude-code', 'watch-only')}.json`);
+  fs.writeFileSync(
+    watchFile,
+    JSON.stringify({
+      namespace: 'claude-code',
+      key: 'watch-only',
+      hostPid: dummyHost.pid,
+      idleCloseMs: 3600_000,
+      registeredAt: Date.now(),
+      receive: false,
+      stowOnExit: true,
+    }),
+  );
+  // Idle-expired entry with a live host must NOT be stowed even with stowOnExit: true.
+  const idleFile = path.join(entriesDir, `${entryId('claude-code', 'idle-1')}.json`);
+  fs.writeFileSync(
+    idleFile,
+    JSON.stringify({
+      namespace: 'claude-code',
+      key: 'idle-1',
+      hostPid: process.pid,
+      idleCloseMs: 1000,
+      registeredAt: Date.now() - 10_000,
+      receive: false,
+      stowOnExit: true,
+    }),
+  );
+
+  const hub = spawn(process.execPath, [hubScript, '--hub'], {
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      PIXLING_CLI: path.join(root, 'test/fake-pixling.mjs'),
+      FAKE_LOG: calls,
+      FAKE_SCENARIO: scenario,
+      XDG_CACHE_HOME: cache,
+      XDG_CONFIG_HOME: path.join(dir, 'config'),
+      PIXLING_PROXY_HOST_CHECK_MS: '50',
+    },
+  });
+
+  const readCalls = () =>
+    fs
+      .readFileSync(calls, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as string[]);
+
+  try {
+    await waitFor(() => !fs.existsSync(idleFile));
+    // Neither entry should have started inbox receive, and idle-1 must not be stowed.
+    assert.equal(
+      readCalls().some((c) => c[0] === 'inbox'),
+      false,
+    );
+    assert.equal(
+      readCalls().some((c) => c[0] === 'resident' && c[1] === 'stow'),
+      false,
+    );
+    dummyHost.kill('SIGKILL');
+    const code = await new Promise<number | null>((resolve) => hub.once('exit', (c) => resolve(c)));
+    assert.equal(code, 0);
+    const stows = readCalls().filter((c) => c[0] === 'resident' && c[1] === 'stow');
+    assert.equal(stows.length, 1);
+    assert.equal(stows[0][stows[0].indexOf('--to') + 1], 'client:claude-code/watch-only');
+  } finally {
+    if (dummyHost.exitCode === null) dummyHost.kill('SIGKILL');
+    if (hub.exitCode === null) hub.kill('SIGTERM');
+  }
+}, 20_000);
+
+test('the shared hub never attaches receive=false entries on multiplex exit-64 fallback or restart', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-mixed-'));
+  const cache = path.join(dir, 'cache');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  fs.mkdirSync(entriesDir, { recursive: true });
+  const calls = path.join(dir, 'calls.jsonl');
+  fs.writeFileSync(calls, '');
+  const scenario = path.join(dir, 'scenario.json');
+  fs.writeFileSync(
+    scenario,
+    JSON.stringify({
+      'inbox receive --multiplex': { exit: 64 },
+      'inbox receive': { exit: 0, result: {} },
+    }),
+  );
+
+  const receiverFile = path.join(entriesDir, `${entryId('claude-code', 'recv-1')}.json`);
+  const watchFile = path.join(entriesDir, `${entryId('claude-code', 'watch-1')}.json`);
+  fs.writeFileSync(
+    receiverFile,
+    JSON.stringify({
+      namespace: 'claude-code',
+      key: 'recv-1',
+      hostPid: process.pid,
+      idleCloseMs: 3600_000,
+      registeredAt: Date.now(),
+      receive: true,
+      stowOnExit: true,
+    }),
+  );
+  fs.writeFileSync(
+    watchFile,
+    JSON.stringify({
+      namespace: 'claude-code',
+      key: 'watch-1',
+      hostPid: process.pid,
+      idleCloseMs: 3600_000,
+      registeredAt: Date.now(),
+      receive: false,
+      stowOnExit: true,
+    }),
+  );
+
+  const hub = spawn(process.execPath, [hubScript, '--hub'], {
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      PIXLING_CLI: path.join(root, 'test/fake-pixling.mjs'),
+      FAKE_LOG: calls,
+      FAKE_SCENARIO: scenario,
+      XDG_CACHE_HOME: cache,
+      XDG_CONFIG_HOME: path.join(dir, 'config'),
+    },
+  });
+
+  const readCalls = () =>
+    fs
+      .readFileSync(calls, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as string[]);
+
+  try {
+    await waitFor(() => readCalls().some((c) => c[0] === 'inbox' && c[1] === 'receive' && c.includes('recv-1')));
+    // Remove watch-1 so the hub exits cleanly after recv-1 closed.
+    fs.rmSync(watchFile);
+    const code = await new Promise<number | null>((resolve) => hub.once('exit', (c) => resolve(c)));
+    assert.equal(code, 0);
+    const logged = readCalls();
+    assert.equal(
+      logged.some((c) => c[0] === 'inbox' && c.includes('watch-1')),
+      false,
+      'receive=false entry must never be attached to inbox receive',
+    );
+  } finally {
+    if (hub.exitCode === null) hub.kill('SIGTERM');
+  }
+}, 20_000);

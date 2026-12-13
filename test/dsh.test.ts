@@ -110,3 +110,54 @@ test('a session nobody listens to leaves approval to the UI', async () => {
   const req: any = { agent: { session: { id: 'other', header: {} } }, toolName: 'Bash' };
   assert.equal(await handlers.get('approval/request')!(req, async () => 'allowed-once'), 'allowed-once');
 });
+
+test('teardown stows interactive sessions by default and skips unattended ones', async () => {
+  let interactiveTeardown: (() => void) | null = null;
+  const interactiveHandlers = new Map<string, (...args: any[]) => any>();
+  plugin.apply({
+    plugin: (p: { apply: (c: any) => void }) =>
+      p.apply({
+        agents: { get: () => undefined, withoutInitiator: (fn: () => Promise<void>) => fn() },
+        sessions: { flush: async () => {} },
+        sessionController: { resolveAgent: async () => ({ error: 'none' }) },
+      }),
+    on: (name: string, fn: (...args: any[]) => any) => interactiveHandlers.set(name, fn),
+    effect: (fn: () => () => void) => {
+      interactiveTeardown = fn();
+    },
+  } as any);
+
+  let unattendedTeardown: (() => void) | null = null;
+  const unattendedHandlers = new Map<string, (...args: any[]) => any>();
+  plugin.apply({
+    plugin: () => {},
+    on: (name: string, fn: (...args: any[]) => any) => unattendedHandlers.set(name, fn),
+    effect: (fn: () => () => void) => {
+      unattendedTeardown = fn();
+    },
+  } as any);
+
+  interactiveHandlers.get('session/event')!({ id: 'dsh-close', header: {} }, { type: 'turn/start', data: {} });
+  unattendedHandlers.get('session/event')!({ id: 'dsh-unattended', header: {} }, { type: 'turn/start', data: {} });
+  await settled();
+  const before = calls().length;
+  interactiveTeardown!();
+  unattendedTeardown!();
+  const deadline = Date.now() + 5_000;
+  while (
+    Date.now() < deadline &&
+    !calls()
+      .slice(before)
+      .some((c) => c[0] === 'resident' && c[1] === 'stow' && c.includes('client:dsh/dsh-close'))
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const after = calls().slice(before);
+  assert.ok(after.some((c) => c[0] === 'resident' && c[1] === 'stow' && c.includes('client:dsh/dsh-close')));
+  assert.equal(
+    after.some((c) => c[0] === 'resident' && c[1] === 'stow' && c.includes('client:dsh/dsh-unattended')),
+    false,
+    'unattended session must not be stowed on teardown',
+  );
+});

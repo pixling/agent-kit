@@ -20,10 +20,34 @@ export function terminate(pid: number): void {
   }
 }
 
-// When a process started, or '' when unknown. With its pid, this names one process:
+// When a process started (in C/UTC so every process on this Mac formats it the same
+// way regardless of LANG/TZ), or '' when unknown. With its pid, this names one process:
 // a pid alone may by now belong to another program.
 export function startedAt(pid: number): string {
   return ps(pid, 'lstart=');
+}
+
+// Batched `startedAt` for several pids in a single `ps` call.
+export function startedAtBatch(pids: ReadonlyArray<number>): Map<number, string> {
+  const unique = [...new Set(pids.filter((pid) => pid > 0))];
+  const result = new Map<number, string>();
+  if (!unique.length) return result;
+  const out = run(['-o', 'pid=,lstart=', '-p', unique.join(',')]);
+  for (const line of out.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(.+)$/);
+    if (m) result.set(Number(m[1]), m[2].trim());
+  }
+  return result;
+}
+
+// True when `pid` is still alive and (if its start time was recorded) has not been
+// reused by a newer process. If `ps` cannot answer, a live pid gets the benefit of
+// the doubt.
+export function isHostAlive(pid: number, expectedStart?: string): boolean {
+  if (!alive(pid)) return false;
+  if (!expectedStart) return true;
+  const current = startedAt(pid);
+  return !current || current === expectedStart;
 }
 
 // The host process that ran this hook: the first ancestor that is not a shell. One
@@ -74,7 +98,12 @@ function psAll(format: string): string {
 
 function run(args: ReadonlyArray<string>): string {
   try {
-    return execFileSync('ps', args, { encoding: 'utf8', timeout: PS_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }).trim();
+    return execFileSync('ps', args, {
+      encoding: 'utf8',
+      timeout: PS_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    }).trim();
   } catch {
     return '';
   }

@@ -118,6 +118,32 @@ export const ensureResident = Effect.fn('ensureResident')(function* (): Effect.f
   return found.success === 'appearing' ? null : 'onDesk';
 });
 
+// Puts the session's resident back into the zukan when the session ends or its host
+// exits. Silent when Pixling is unreachable or the resident is already off the desk.
+export const stowResident = Effect.fn('stowResident')(function* (
+  options: { readonly requireBound?: boolean } = {},
+): Effect.fn.Return<boolean, never, CurrentSession | SessionStore | Desk> {
+  const session = yield* CurrentSession;
+  const store = yield* SessionStore;
+  const requireBound = options.requireBound ?? true;
+  if ((requireBound && !(yield* store.isBound)) || (yield* store.isStowed)) return false;
+  const desk = yield* Desk;
+  const stowed = yield* desk.stow(session.selector).pipe(
+    Effect.as(true),
+    Effect.catchTag('DeskError', (error) => {
+      if (error.reason === 'refused' && error.code === 'targetNotFound') {
+        return Effect.logInfo(`${session.selector} stow already off desk`).pipe(Effect.as(true));
+      }
+      return Effect.logInfo(`${session.selector} stow ${error.summary}`).pipe(Effect.as(false));
+    }),
+  );
+  if (stowed) {
+    yield* store.markStowed;
+    yield* Effect.logInfo(`${session.selector} stowed on exit`);
+  }
+  return stowed;
+});
+
 // One message on the resident. False when it did not get there.
 const send = Effect.fn('send')(function* (
   body: string,

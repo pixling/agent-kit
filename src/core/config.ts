@@ -37,6 +37,8 @@ export interface Config {
   permissionWaitMs: number;
   // Resident → agent
   receive: boolean;
+  // Automatically stow the session's resident when the session ends or its host exits.
+  stowOnExit: boolean;
   // For hosts that cannot be woken from a hook: hold the turn open this long after
   // each reply for the user to answer on the resident (0: off).
   turnEndWaitMs: number;
@@ -54,6 +56,7 @@ export const DEFAULTS: Omit<Config, 'language'> & { language: Language | null } 
   show: { reply: true, text: true, reasoning: 'none', tools: 'none', everyMs: 0, maxChars: 4000 },
   permissionWaitMs: 60000,
   receive: true,
+  stowOnExit: true,
   turnEndWaitMs: 0,
   idleCloseMs: 6 * 3600 * 1000,
   unattended: false,
@@ -84,6 +87,7 @@ const SCHEMAS = {
   asset: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
   permissionWaitMs: NonNegative,
   receive: Schema.Boolean,
+  stowOnExit: Schema.Boolean,
   turnEndWaitMs: NonNegative,
   idleCloseMs: NonNegative,
   unattended: Schema.Boolean,
@@ -132,6 +136,7 @@ const fromEnv = (env: NodeJS.ProcessEnv): Record<string, unknown> => {
     asset: given('ASSET', list),
     permissionWaitMs: given('PERMISSION_WAIT_MS', Number),
     receive: given('RECEIVE', on),
+    stowOnExit: given('STOW_ON_EXIT', on),
     turnEndWaitMs: given('TURN_END_WAIT_MS', Number),
     idleCloseMs: given('IDLE_CLOSE_MS', Number),
     language: given('LANGUAGE', String),
@@ -177,6 +182,7 @@ export function loadConfig(): Config {
     },
     permissionWaitMs: setting(raw, 'permissionWaitMs'),
     receive: setting(raw, 'receive'),
+    stowOnExit: setting(raw, 'stowOnExit'),
     turnEndWaitMs: setting(raw, 'turnEndWaitMs'),
     idleCloseMs: setting(raw, 'idleCloseMs'),
     unattended: setting(raw, 'unattended'),

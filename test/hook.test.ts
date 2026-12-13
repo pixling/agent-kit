@@ -1389,6 +1389,52 @@ test("session-end stops the session's receiver and frees its lock", () => {
   assert.equal(r.status, 0);
   assert.deepEqual(r.json, {});
   assert.equal(fs.existsSync(entry), false);
+  const stow = r.calls.find((c) => c[0] === 'resident' && c[1] === 'stow');
+  assert.ok(stow, 'resident stow called by default on session-end');
+  assert.equal(stow[stow.indexOf('--to') + 1], `client:claude-code/${sid}`);
+});
+
+test('session-end does not stow when stowOnExit is turned off', () => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-no-stow-'));
+  const env = { XDG_CACHE_HOME: cache, PIXLING_PROXY_STOW_ON_EXIT: '0' };
+  run('claude-code', 'session-start', { session_id: sid }, { 'resident ensure': ENSURED }, env);
+  const r = run('claude-code', 'session-end', { session_id: sid, reason: 'exit' }, {}, env);
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.calls.some((c) => c[0] === 'resident' && c[1] === 'stow'),
+    false,
+  );
+});
+
+test('codex session-end stows the bound resident by default', () => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-codex-stow-'));
+  const env = { XDG_CACHE_HOME: cache };
+  run('codex', 'session-start', { session_id: sid }, { 'resident ensure': ENSURED }, env);
+  const r = run('codex', 'session-end', { session_id: sid, reason: 'exit' }, {}, env);
+  assert.equal(r.status, 0);
+  const stow = r.calls.find((c) => c[0] === 'resident' && c[1] === 'stow');
+  assert.ok(stow, 'codex session-end stows resident');
+  assert.equal(stow[stow.indexOf('--to') + 1], `client:codex/${sid}`);
+});
+
+test('session-start with receive=0 still registers a host-exit watch entry when stowOnExit is on', () => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-watch-only-'));
+  const env = { XDG_CACHE_HOME: cache, PIXLING_PROXY_RECEIVE: '0' };
+  run('claude-code', 'session-start', { session_id: sid }, { 'resident ensure': ENSURED }, env);
+  const entryPath = path.join(
+    cache,
+    'pixling-proxy',
+    '.receiver-hub',
+    'entries',
+    `${entryId('claude-code', sid)}.json`,
+  );
+  assert.ok(fs.existsSync(entryPath), 'hub entry registered to watch host exit');
+  const parsed = JSON.parse(fs.readFileSync(entryPath, 'utf8'));
+  assert.equal(parsed.receive, false);
+  assert.equal(parsed.stowOnExit, true);
+  // Clean up via session-end so the hub exits cleanly.
+  run('claude-code', 'session-end', { session_id: sid, reason: 'exit' }, {}, env);
+  assert.equal(fs.existsSync(entryPath), false);
 });
 
 // A daemon that took its session for gone (host unknown, quiet for hours) ended.
@@ -1400,7 +1446,8 @@ test("a turn's end starts the session's receiver again when it is not running", 
   const hubLock = path.join(cache, 'pixling-proxy', '.desk', 'receiver-hub.lock');
   assert.ok(fs.existsSync(entry));
   const first = Number(fs.readFileSync(hubLock, 'utf8').split(' ')[0]);
-  run('claude-code', 'session-end', { session_id: sid, reason: 'other' }, {}, env);
+  // Simulate the daemon retiring the entry on idle without the session ending.
+  fs.rmSync(entry);
   assert.equal(fs.existsSync(entry), false);
   // Stop the hub so we verify stop restarts it too.
   try {

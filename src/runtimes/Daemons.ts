@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Context, Effect, Layer } from 'effect';
 import { CurrentSession, ProxyConfig, Receiver, SessionStore } from '../core/services.ts';
 import { log } from './log.ts';
-import { nodeRuntime } from './process.ts';
+import { nodeRuntime, startedAt } from './process.ts';
 import { HUB_LOCK, RECEIVER_HUB_DIR, registerHubEntry, removeHubEntry } from './ReceiverHub.ts';
 import { deskLocks, SessionLocks } from './SessionFiles.ts';
 
@@ -56,17 +56,23 @@ const DaemonsOnly = Layer.effect(Daemons)(
     const config = yield* ProxyConfig;
     return Daemons.of({
       start: Effect.fn('Daemons.start')(function* (daemon, { hostPid, detached = true, extra = [] }) {
-        if (!config.receive || (yield* store.isStowed)) return;
+        const isReceiverHub = daemon.hub?.dir === RECEIVER_HUB_DIR;
+        const watchForStow = isReceiverHub && config.stowOnExit && (hostPid ?? 0) > 0;
+        if ((!config.receive && !watchForStow) || (yield* store.isStowed)) return;
         if (daemon.hub) {
+          const hostStartedAt = hostPid ? startedAt(hostPid) || undefined : undefined;
           yield* registerHubEntry(
             {
               namespace: session.namespace,
               key: session.key,
               hostPid: hostPid ?? 0,
+              ...(hostStartedAt ? { hostStartedAt } : {}),
               // Live in-process plugins (`detached: false`) own their own idleCloseMs timers;
               // hook hosts (`detached: true`) rely on the hub to expire quiet sessions.
               idleCloseMs: detached ? config.idleCloseMs : 0,
               registeredAt: Date.now(),
+              receive: config.receive,
+              stowOnExit: isReceiverHub ? config.stowOnExit : false,
               ...(extra.length ? { extra } : {}),
             },
             daemon.hub.dir,

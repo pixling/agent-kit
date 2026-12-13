@@ -21,13 +21,16 @@ tilting its head at a question, turn reactions on in the settings
 | Your reply to the agent | Any time. An `asyncRewake` hook waits for what you type and wakes the session, even when it is idle |
 | What the agent writes | As it goes: the text before each tool call (`PreToolUse`, async, read from the transcript), and the reply at the end of the turn (`Stop`). `show` in the settings decides which of it shows. Tool names come from `PreToolUse` |
 | Permission prompts | Asked on the resident (`PermissionRequest`). No answer within `permissionWaitMs`: Claude Code asks as usual |
+| Auto-stow on exit | On by default (`stowOnExit`). Puts the resident away immediately on `SessionEnd` (`/exit`, `/clear`, `/resume`, `SIGTERM`), and within a couple of seconds via the shared host watcher if Claude Code is force-killed (`SIGKILL` / closed terminal) |
 
 ## Limits
 
 - A waiting hook lasts up to 6 hours. After that, what you type reaches the agent
   with your next prompt.
-- `/clear` starts a new session, so a new resident appears. Put the old one away
-  from its menu.
+- `/clear` starts a new session, so a new resident appears. With `stowOnExit` on
+  (the default), the old one is put away automatically; set `stowOnExit: false` to
+  keep finished sessions' residents on the desk (note that a stowed session stays
+  stowed if you later run `claude --resume` on that same session id).
 - `claude -p` and SDK runs get no resident, so workers an agent starts do not
   fill the desk. Set `unattended: true` to bind one anyway (replies show, but
   nothing wakes the session).

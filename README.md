@@ -60,6 +60,7 @@ variables):
 | `show` | see below | What shows on the resident, and how often |
 | `permissionWaitMs` | `60000` | How long a permission question waits on the resident before the host asks as usual. `0` turns it off. Hooks are cut at about 85 seconds, so more than that does not help on Claude Code and Codex |
 | `receive` | `true` | Let you type to the resident and relay it to the agent |
+| `stowOnExit` | `true` | Automatically put the session's resident away (stow, never delete from your zukan) when the session ends or its host process exits or is force-killed. Idle timeouts, compaction, `pi /reload`, and `unattended` runs do not stow it. Environment: `PIXLING_PROXY_STOW_ON_EXIT=0` |
 | `unattended` | `false` | Also bind a resident in non-interactive runs (`claude -p`, SDK workers, `codex exec`, `pi -p`, `agy -p`). Off, so workers started by an agent do not fill the desk. Environment: `PIXLING_PROXY_UNATTENDED=1` |
 | `language` | from `LC_ALL`, `LC_MESSAGES` or `LANG` | `en`, `ja`, `zh-Hant` or `ko`, for the permission question |
 | `turnEndWaitMs` | `0` (Antigravity: 59 min) | Codex and Antigravity: hold each turn open this long for your answer on the resident (`0` turns waiting off). Limits: 600 s on Codex (`Stop`), 59 min under the 3600 s hook timeout on Antigravity (`PostInvocation`) |
@@ -143,8 +144,10 @@ What each host has to show:
 | dsh | `dsh plugin --profile web remove @pixling/dsh-proxy` |
 | Antigravity CLI | `agy plugin uninstall pixling-proxy` |
 
-Residents stay on your desk until you put them away. `rm -rf ~/.cache/pixling-proxy
-~/.config/pixling/proxy.json` removes the proxy's memory and settings.
+With `stowOnExit` on (the default), a session's resident is put away automatically
+when its session ends or its host exits; any residents still on your desk stay until
+you put them away. `rm -rf ~/.cache/pixling-proxy ~/.config/pixling/proxy.json`
+removes the proxy's memory and settings.
 
 ## Skills
 

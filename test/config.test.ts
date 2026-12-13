@@ -44,6 +44,7 @@ test.each([
   ['permissionWaitMs', -1],
   ['turnEndWaitMs', null],
   ['receive', 1],
+  ['stowOnExit', 'yes'],
   ['asset', 7],
   ['asset', [1, 2]],
 ])('%s: %j keeps its default, and the other settings', (key, value) => {
@@ -112,11 +113,15 @@ test('the environment wins, and a number it garbles keeps the default', () => {
   process.env.PIXLING_PROXY_PERMISSION_WAIT_MS = 'soon';
   process.env.PIXLING_PROXY_ASSET = 'No.1, No.2';
   process.env.PIXLING_PROXY_RECEIVE = '0';
+  process.env.PIXLING_PROXY_STOW_ON_EXIT = '0';
   expect(loadConfig()).toMatchObject({
     permissionWaitMs: DEFAULTS.permissionWaitMs,
     asset: ['No.1', 'No.2'],
     receive: false,
+    stowOnExit: false,
   });
+  process.env.PIXLING_PROXY_STOW_ON_EXIT = '1';
+  expect(loadConfig().stowOnExit).toBe(true);
   process.env.PIXLING_PROXY_PERMISSION_WAIT_MS = '250';
   expect(loadConfig().permissionWaitMs).toBe(250);
 });

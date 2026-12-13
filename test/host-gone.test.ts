@@ -3,7 +3,7 @@ import { assert, describe, it } from '@effect/vitest';
 import { Effect, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { hostGone } from '../src/runtimes/base.ts';
-import { findHostPid } from '../src/runtimes/process.ts';
+import { findHostPid, isHostAlive, startedAt, startedAtBatch } from '../src/runtimes/process.ts';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,5 +50,25 @@ describe('findHostPid', () => {
 
   it('is null for a pid that does not exist', () => {
     assert.isNull(findHostPid(999_999));
+  });
+});
+
+describe('startedAt and isHostAlive', () => {
+  it('formats lstart identically across locales and timezones and detects pid reuse', () => {
+    const probe = `import(${JSON.stringify(PROCESS_TS)}).then((m) => console.log(m.startedAt(${process.pid})))`;
+    const ja = spawnSync(process.execPath, ['-e', probe], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'ja_JP.UTF-8', LANG: 'ja_JP.UTF-8', TZ: 'Asia/Tokyo' },
+    }).stdout.trim();
+    const utc = spawnSync(process.execPath, ['-e', probe], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C', LANG: 'C', TZ: 'UTC' },
+    }).stdout.trim();
+    assert.ok(ja.length > 0);
+    assert.strictEqual(ja, utc);
+    assert.strictEqual(startedAt(process.pid), utc);
+    assert.strictEqual(startedAtBatch([process.pid]).get(process.pid), utc);
+    assert.isTrue(isHostAlive(process.pid, utc));
+    assert.isFalse(isHostAlive(process.pid, 'Mon Jan  1 00:00:00 1970'));
   });
 });

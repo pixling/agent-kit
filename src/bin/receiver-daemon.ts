@@ -12,18 +12,22 @@
 //   receiver-daemon.mjs <namespace> <key> <hostPid|0>
 import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { NodeRuntime } from '@effect/platform-node';
-import { Clock, Effect, Layer } from 'effect';
+import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { Clock, Effect, Layer, ManagedRuntime } from 'effect';
+import { stowResident } from '../core/Conversation.ts';
+import { ProxyConfig } from '../core/services.ts';
 import { cliPath } from '../pixling/cli.ts';
 import { Desk, type HoldEnd } from '../pixling/Desk.ts';
 import { hostGone, ProxyBase } from '../runtimes/base.ts';
 import { RECEIVER } from '../runtimes/Daemons.ts';
 import { log } from '../runtimes/log.ts';
+import { alive } from '../runtimes/process.ts';
 import {
   entryExpiredReason,
   HUB_LOCK,
   type HubEntry,
   hubEntriesDir,
+  makeHostAliveCheck,
   pairKey,
   readHubEntries,
   removeHubEntry,
@@ -37,8 +41,18 @@ const HEALTHY_MS = 60_000;
 const BACKOFF_MS = 1000;
 const BACKOFF_MAX_MS = 60_000;
 const SWEEP_MS = 15_000;
+const HOST_CHECK_MS = 2_000;
+const PID_REUSE_CHECK_MS = 60_000;
+const STOW_TIMEOUT = '5 seconds';
+const STOW_RUNTIME_IDLE_MS = 5_000;
+const DISPOSE_TIMEOUT_MS = 2_000;
 const EMPTY_EXIT_GRACE_MS = 250;
 const HOLD_ENDS: Record<number, HoldEnd> = { 0: 'closed', 64: 'invalid', 5: 'notBound' };
+
+const hostCheckIntervalMs = (): number => {
+  const raw = Number(process.env.PIXLING_PROXY_HOST_CHECK_MS);
+  return Number.isFinite(raw) && raw > 0 ? Math.max(20, raw) : HOST_CHECK_MS;
+};
 
 const runHub = (): void => {
   const dir = hubEntriesDir();
@@ -62,6 +76,67 @@ const runHub = (): void => {
   let emptyTimer: ReturnType<typeof setTimeout> | null = null;
   let shuttingDown = false;
   let watcher: fs.FSWatcher | null = null;
+  let pendingStows = 0;
+  const stowing = new Set<string>();
+  let stowRuntime: ManagedRuntime.ManagedRuntime<Desk | ProxyConfig, never> | null = null;
+  let stowRuntimeIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPidReuseCheckAt = 0;
+
+  const disposeStowRuntimeNow = () => {
+    clearTimer(stowRuntimeIdleTimer);
+    stowRuntimeIdleTimer = null;
+    const runtime = stowRuntime;
+    stowRuntime = null;
+    if (runtime) void runtime.dispose().catch(() => {});
+  };
+
+  const scheduleStowRuntimeIdleDispose = () => {
+    if (shuttingDown || !stowRuntime || pendingStows > 0 || stowRuntimeIdleTimer) return;
+    stowRuntimeIdleTimer = setTimeout(() => {
+      stowRuntimeIdleTimer = null;
+      if (pendingStows === 0 && !shuttingDown) disposeStowRuntimeNow();
+    }, STOW_RUNTIME_IDLE_MS);
+    stowRuntimeIdleTimer.unref?.();
+  };
+
+  const getStowRuntime = () => {
+    clearTimer(stowRuntimeIdleTimer);
+    stowRuntimeIdleTimer = null;
+    if (!stowRuntime) {
+      stowRuntime = ManagedRuntime.make(Layer.mergeAll(ProxyBase, NodeServices.layer));
+    }
+    return stowRuntime;
+  };
+
+  const stowEntry = (entry: HubEntry) => {
+    const id = pairKey(entry.namespace, entry.key);
+    if (stowing.has(id) || shuttingDown) return;
+    stowing.add(id);
+    pendingStows++;
+    clearTimer(emptyTimer);
+    emptyTimer = null;
+    const program = stowResident({ requireBound: false }).pipe(
+      Effect.timeoutOption(STOW_TIMEOUT),
+      Effect.provide(sessionFiles({ namespace: entry.namespace, key: entry.key, author: '' })),
+      Effect.ignore,
+    );
+    void getStowRuntime()
+      .runPromise(program)
+      .catch(() => {})
+      .finally(() => {
+        stowing.delete(id);
+        pendingStows--;
+        if (pendingStows === 0) scheduleStowRuntimeIdleDispose();
+        maybeScheduleEmptyExit();
+      });
+  };
+
+  const hasReceivers = (): boolean => {
+    for (const state of tracked.values()) {
+      if (state.entry.receive !== false) return true;
+    }
+    return false;
+  };
 
   const clearTimer = (timer: ReturnType<typeof setTimeout> | null) => {
     if (timer) clearTimeout(timer);
@@ -192,16 +267,16 @@ const runHub = (): void => {
   };
 
   const scheduleMultiplexRestart = (startedAt: number) => {
-    if (shuttingDown || multiplexRestartTimer || tracked.size === 0) return;
+    if (shuttingDown || multiplexRestartTimer || !hasReceivers()) return;
     if (Date.now() - startedAt > HEALTHY_MS) multiplexBackoffMs = BACKOFF_MS;
     const delay = multiplexBackoffMs;
     multiplexBackoffMs = Math.min(multiplexBackoffMs * 2, BACKOFF_MAX_MS);
     multiplexRestartTimer = setTimeout(() => {
       multiplexRestartTimer = null;
-      if (shuttingDown || tracked.size === 0) return;
+      if (shuttingDown || !hasReceivers()) return;
       if (ensureMultiplexChild()) {
         for (const [id, state] of tracked) {
-          if (!state.held && !state.retryTimer) startHold(id);
+          if (state.entry.receive !== false && !state.held && !state.retryTimer) startHold(id);
         }
       }
     }, delay);
@@ -209,7 +284,7 @@ const runHub = (): void => {
 
   const startHold = (id: string) => {
     const state = tracked.get(id);
-    if (!state || state.held || shuttingDown) return;
+    if (!state || state.entry.receive === false || state.held || shuttingDown) return;
     if (multiplexUnsupported) {
       startFallbackChild(id, state);
       return;
@@ -222,28 +297,34 @@ const runHub = (): void => {
     }
   };
 
-  const stopHold = (id: string) => {
-    const state = tracked.get(id);
-    if (!state) return;
+  const releaseHold = (state: Tracked) => {
     clearTimer(state.retryTimer);
     state.retryTimer = null;
     if (state.fallbackChild) {
       const child = state.fallbackChild;
       state.fallbackChild = null;
+      state.held = false;
       try {
         child.kill('SIGTERM');
       } catch {
         // Already exited.
       }
     } else if (state.held) {
+      state.held = false;
       writeMultiplex({ op: 'remove', namespace: state.entry.namespace, key: state.entry.key });
     }
+  };
+
+  const stopHold = (id: string) => {
+    const state = tracked.get(id);
+    if (!state) return;
+    releaseHold(state);
     tracked.delete(id);
   };
 
   const maybeScheduleEmptyExit = () => {
     if (shuttingDown) return;
-    if (tracked.size > 0) {
+    if (tracked.size > 0 || pendingStows > 0) {
       clearTimer(emptyTimer);
       emptyTimer = null;
       return;
@@ -252,7 +333,7 @@ const runHub = (): void => {
     emptyTimer = setTimeout(() => {
       emptyTimer = null;
       reconcile();
-      if (tracked.size > 0) return;
+      if (tracked.size > 0 || pendingStows > 0) return;
       // Release HUB_LOCK before exiting, then re-check entries so a concurrent
       // registration that saw the lock held cannot be stranded without a hub.
       const hubLocks = deskLocks();
@@ -265,16 +346,21 @@ const runHub = (): void => {
     }, EMPTY_EXIT_GRACE_MS);
   };
 
-  const reconcile = () => {
+  const reconcile = (allowReuseCheck = false) => {
     if (shuttingDown) return;
     const now = Date.now();
     const diskEntries = readHubEntries();
+    const checkReuse = allowReuseCheck && now - lastPidReuseCheckAt >= PID_REUSE_CHECK_MS;
+    if (checkReuse) lastPidReuseCheckAt = now;
+    const checkAlive = makeHostAliveCheck(diskEntries, checkReuse);
     const desired = new Map<string, HubEntry>();
+    const toStow: HubEntry[] = [];
     for (const entry of diskEntries) {
-      const expired = entryExpiredReason(entry, now);
+      const expired = entryExpiredReason(entry, now, checkAlive);
       if (expired) {
         log(`receiver ${entry.namespace}/${entry.key} expired (${expired})`);
         dropEntryFile(entry.namespace, entry.key);
+        if (expired === 'hostExited' && entry.stowOnExit) toStow.push(entry);
         continue;
       }
       desired.set(pairKey(entry.namespace, entry.key), entry);
@@ -288,7 +374,11 @@ const runHub = (): void => {
       const existing = tracked.get(id);
       if (existing) {
         existing.entry = entry;
-        if (!existing.held && !existing.retryTimer) startHold(id);
+        if (entry.receive === false) {
+          releaseHold(existing);
+        } else if (!existing.held && !existing.retryTimer) {
+          startHold(id);
+        }
       } else {
         tracked.set(id, {
           entry,
@@ -298,9 +388,11 @@ const runHub = (): void => {
           retryTimer: null,
           fallbackChild: null,
         });
-        startHold(id);
+        if (entry.receive !== false) startHold(id);
       }
     }
+
+    for (const entry of toStow) stowEntry(entry);
     maybeScheduleEmptyExit();
   };
 
@@ -309,7 +401,9 @@ const runHub = (): void => {
     shuttingDown = true;
     clearTimer(emptyTimer);
     clearTimer(multiplexRestartTimer);
+    clearTimer(stowRuntimeIdleTimer);
     clearInterval(sweepTimer);
+    clearInterval(hostCheckTimer);
     watcher?.close();
     for (const id of tracked.keys()) stopHold(id);
     if (multiplexChild) {
@@ -324,7 +418,20 @@ const runHub = (): void => {
     }
     Effect.runSync(deskLocks().unlock(HUB_LOCK));
     log(`receiver hub exiting (pid ${process.pid})`);
-    process.exit(exitCode);
+    const runtime = stowRuntime;
+    stowRuntime = null;
+    if (!runtime) {
+      process.exit(exitCode);
+    }
+    const force = setTimeout(() => process.exit(exitCode), DISPOSE_TIMEOUT_MS);
+    force.unref?.();
+    void runtime
+      .dispose()
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(force);
+        process.exit(exitCode);
+      });
   };
 
   log(`receiver hub started (pid ${process.pid})`);
@@ -337,10 +444,21 @@ const runHub = (): void => {
   } catch {
     // Periodic sweep still drives reconciliation.
   }
-  const sweepTimer = setInterval(reconcile, SWEEP_MS);
+  const sweepTimer = setInterval(() => reconcile(true), SWEEP_MS);
+  // Cheap in-memory pid liveness check so force-killed hosts and hosts without
+  // SessionEnd stow promptly without scanning disk or spawning `ps`.
+  const hostCheckTimer = setInterval(() => {
+    if (shuttingDown) return;
+    for (const state of tracked.values()) {
+      if (state.entry.hostPid > 0 && !alive(state.entry.hostPid)) {
+        reconcile(false);
+        return;
+      }
+    }
+  }, hostCheckIntervalMs());
   process.on('SIGTERM', () => shutdown(0));
   process.on('SIGINT', () => shutdown(0));
-  reconcile();
+  reconcile(true);
 };
 
 const runSingleSession = (namespace: string, key: string, hostPidArg: string | undefined): void => {
@@ -366,10 +484,18 @@ const runSingleSession = (namespace: string, key: string, hostPidArg: string | u
     }
   });
 
-  hold.pipe(
-    Effect.raceFirst(hostGone(hostPid, lastActive(namespace, key))),
+  Effect.gen(function* () {
+    const outcome = yield* hold.pipe(
+      Effect.as('ended' as const),
+      Effect.raceFirst(hostGone(hostPid, lastActive(namespace, key)).pipe(Effect.as('hostGone' as const))),
+    );
+    const config = yield* ProxyConfig;
+    if (outcome === 'hostGone' && hostPid > 0 && config.stowOnExit) {
+      yield* stowResident({ requireBound: false }).pipe(Effect.timeoutOption(STOW_TIMEOUT));
+    }
+  }).pipe(
     Effect.ensuring(SessionLocks.use((locks) => locks.unlock(RECEIVER.lock))),
-    Effect.provide(Layer.merge(ProxyBase, sessionFiles({ namespace, key, author: '' }))),
+    Effect.provide(Layer.mergeAll(ProxyBase, NodeServices.layer, sessionFiles({ namespace, key, author: '' }))),
     NodeRuntime.runMain({ disableErrorReporting: true }),
   );
 };

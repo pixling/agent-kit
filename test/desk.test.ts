@@ -159,6 +159,22 @@ it.live('reuses one pixling rpc worker across calls and keeps message text out o
   ),
 );
 
+it.live('stows a resident through resident.stow over rpc', () =>
+  withFakeDesk(
+    { 'resident stow': { exit: 0, result: { stowed: { selector: 'No.1#1' }, remainingOnDesk: 0 } } },
+    (rpcLog) =>
+      Effect.gen(function* () {
+        const desk = yield* Desk;
+        yield* desk.stow('client:test/k1');
+        const records = readRpcLog(rpcLog);
+        assert.strictEqual(records.length, 1);
+        assert.strictEqual(records[0].mode, 'rpc');
+        assert.strictEqual(records[0].req.op, 'resident.stow');
+        assert.deepStrictEqual(records[0].req.args, { to: 'client:test/k1' });
+      }),
+  ),
+);
+
 it.live('falls back from rpc to pixling call stdin, then to legacy subcommands on older CLIs', () =>
   Effect.gen(function* () {
     // rpc unsupported (exit 64) -> uses `pixling call <op> -`

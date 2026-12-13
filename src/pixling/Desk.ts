@@ -469,6 +469,8 @@ export class Desk extends Context.Service<
       pair: Pair,
       resident?: { assetID: string; name: string; initial?: Record<string, unknown> | undefined },
     ): Effect.Effect<ResidentState, DeskError>;
+    // Puts one placed resident back into the zukan (never deletes it from the zukan).
+    stow(to: string): Effect.Effect<void, DeskError>;
     // The ids of every resident in the zukan, in zukan order.
     residents(): Effect.Effect<ReadonlyArray<string>, DeskError>;
     // How each receipt went, for the log, and whether the resident was off the desk.
@@ -646,6 +648,8 @@ export class Desk extends Context.Service<
             ],
             Ensured,
           ).pipe(Effect.map(({ state }) => (state === 'unavailable' ? 'appearing' : state))),
+        stow: (to) =>
+          call('resident.stow', { to }, ['resident', 'stow', flag('to', to)], Schema.Unknown).pipe(Effect.asVoid),
         residents: () =>
           Effect.gen(function* () {
             const ids: string[] = [];

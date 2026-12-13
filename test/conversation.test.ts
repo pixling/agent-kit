@@ -9,6 +9,7 @@ import {
   observed,
   relay,
   showPending,
+  stowResident,
   takeUserMessages,
   noticeTurn,
   turnEnded,
@@ -48,6 +49,7 @@ interface Scenario {
   readonly expressive?: boolean;
   // The session's resident was bound before.
   readonly bound?: boolean;
+  readonly stowRefused?: string;
 }
 
 const unreachable = (operation: string) => Effect.fail(new DeskError({ operation, reason: 'unreachable' }));
@@ -70,6 +72,7 @@ const harness = ({
   waits = [],
   expressive = false,
   bound = false,
+  stowRefused,
 }: Scenario) => {
   const ensure = [...ensureScript];
   const question = [...questions];
@@ -90,6 +93,7 @@ const harness = ({
     unclaimed: [] as string[],
     read: [] as string[],
     stowed: false,
+    stowedSelectors: [] as string[],
     since: 2,
     receiverStopped: false,
     reactedTo: [] as string[],
@@ -165,6 +169,14 @@ const harness = ({
                 return next === 'refused' ? refused('ensure', 'rejected') : Effect.succeed(next);
               })
             : unreachable('ensure'),
+        stow: (to) =>
+          unavailable
+            ? unreachable('stow')
+            : stowRefused
+              ? refused('stow', stowRefused)
+              : Effect.sync(() => {
+                  seen.stowedSelectors.push(to);
+                }),
         residents: () => unreachable('zukan'),
         sequence: () => unreachable('sequence'),
         savedSequences: () => unreachable('sequence list'),
@@ -845,6 +857,39 @@ describe('relay, when the host does not take a message', () => {
     },
     10_000,
   );
+});
+
+describe('stowResident', () => {
+  it.effect('stows a bound resident and marks it stowed', () => {
+    const { seen, layer } = harness({ bound: true });
+    return Effect.gen(function* () {
+      assert.isTrue(yield* stowResident());
+      assert.deepStrictEqual(seen.stowedSelectors, ['client:test/k']);
+      assert.isTrue(seen.stowed);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect('skips an unbound resident unless requireBound is false', () => {
+    const { seen, layer } = harness({ bound: false });
+    return Effect.gen(function* () {
+      assert.isFalse(yield* stowResident());
+      assert.deepStrictEqual(seen.stowedSelectors, []);
+      assert.isTrue(yield* stowResident({ requireBound: false }));
+      assert.deepStrictEqual(seen.stowedSelectors, ['client:test/k']);
+      assert.isTrue(seen.stowed);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect('treats targetNotFound as already off desk and keeps unreachable unstowed', () => {
+    const gone = harness({ bound: true, stowRefused: 'targetNotFound' });
+    const down = harness({ bound: true, unavailable: true });
+    return Effect.gen(function* () {
+      assert.isTrue(yield* stowResident().pipe(Effect.provide(gone.layer)));
+      assert.isTrue(gone.seen.stowed);
+      assert.isFalse(yield* stowResident().pipe(Effect.provide(down.layer)));
+      assert.isFalse(down.seen.stowed);
+    });
+  });
 });
 
 // The compiler keeps a program from running without what it needs.

@@ -99,10 +99,12 @@ export const piProxy = (extension?: SessionExtension) =>
       if (!ev.aborted) void live?.finish(id, text);
     });
 
-    pi.on('session_shutdown', () => {
+    pi.on('session_shutdown', (ev) => {
       lastText = undefined;
-      live?.closeAll();
+      // `/reload` rebuilds extensions for the same session: keep its resident on the desk.
+      const closing = live?.closeAll({ stow: ev?.reason !== 'reload' });
       live = null;
+      return closing;
     });
   };
 

@@ -109,7 +109,8 @@ function makeProxy(deliver: (id: string, message: string) => unknown, extension:
   const earlyReplied = new Set<string>();
   return {
     open: (id: string) => live.start(id),
-    close: (id: string) => live.close(id),
+    close: (id: string) => live.close(id, { stow: true }),
+    closeAll: () => live.closeAll({ stow: true }),
     // One thing the agent did, as it ends.
     async did(id: string, activity: Activity): Promise<void> {
       await live.start(id);
@@ -464,6 +465,7 @@ export const opencodeProxy = (extension?: SessionExtension) => ({
         for (const item of set) clearTimeout(item.timer);
       }
       pendingTools.clear();
+      void proxy.closeAll();
     };
   },
 });

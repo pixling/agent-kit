@@ -20,6 +20,7 @@ tilting its head at a question, turn reactions on in the settings
 | Your reply to the agent | Any time. When pi is idle it starts a turn; while it works, it waits as a follow-up |
 | What the agent writes | As it goes: each assistant message as it ends (`message_end`), and the reply once pi has finished everything it will do on its own (`agent_settled`, skipped if it just showed). `show` in the settings decides which of it shows, including tool names (`tool_execution_start`) and reasoning |
 | Permission prompts | Not relayed. pi does not ask before running tools |
+| Auto-stow on exit | On by default (`stowOnExit`). Puts the resident away on `session_shutdown` (kept across `/reload`), and within a couple of seconds via the shared host watcher if `pi` is force-killed |
 
 Only the interactive TUI gets a resident. `pi -p`, `--mode json` and the
 subagents pi starts get none. A new session (`/new`, `/resume`) binds its own.

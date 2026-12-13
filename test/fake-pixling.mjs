@@ -29,6 +29,7 @@ const readScenario = () => JSON.parse(fs.readFileSync(process.env.FAKE_SCENARIO,
 
 const OP_TO_SCENARIO = {
   'resident.ensure': 'resident ensure',
+  'resident.stow': 'resident stow',
   'resident.describe': 'resident describe',
   'resident.emote': 'resident emote',
   'resident.status': 'resident status',
@@ -97,6 +98,8 @@ function canonicalArgv(op, input) {
       return ['sequence', 'list', '--to', String(p.to ?? '')];
     case 'resident.describe':
       return ['resident', 'describe', '--to', String(p.to ?? '')];
+    case 'resident.stow':
+      return ['resident', 'stow', '--to', String(p.to ?? '')];
     case 'resident.emote':
       return [
         'resident',
@@ -263,6 +266,7 @@ if (args[0] === 'rpc') {
   // What Desk calls. Anything else would fail on the real CLI too.
   const KNOWN = [
     'resident ensure',
+    'resident stow',
     'resident describe',
     'resident emote',
     'resident status',
