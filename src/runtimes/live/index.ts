@@ -250,7 +250,7 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
             const daemons = yield* Daemons;
             const store = yield* SessionStore;
             if (watch && (yield* store.isBound)) {
-              yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false, watchOnly: true, ownerId });
+              yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false, watchOnly: 'idle', ownerId });
             } else {
               yield* daemons.stop(RECEIVER, ownerId, retryStow);
             }
@@ -280,7 +280,14 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
       const started = inSession(
         id,
         Effect.gen(function* () {
+          // Placement may finish before the CLI replies. Keep the exit watch
+          // even if the host quits while that reply is still in flight.
+          const daemons = yield* Daemons;
+          const watch = listen && config.stowOnExit;
+          if (watch)
+            yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false, watchOnly: 'binding', ownerId });
           const state = yield* ensureResident();
+          if (watch && state !== 'onDesk') yield* daemons.stop(RECEIVER, ownerId);
           retrying.delete(id);
           if (state === null) unreached.add(id);
           else unreached.delete(id);

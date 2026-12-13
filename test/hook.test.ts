@@ -1439,6 +1439,14 @@ test('late session-end cannot stow a session resumed by a new host', () => {
     {},
     { ...env, CLAUDE_PID: String(process.pid) },
   );
+  const waiter = run(
+    'claude-code',
+    'wait',
+    { session_id: sid },
+    { 'resident ensure': ENSURED, 'inbox wait': { exit: 0, result: { messages: [] } } },
+    { ...env, CLAUDE_PID: String(process.pid) },
+  );
+  assert.ok(!waiter.calls.some((c) => c[0] === 'inbox' && c[1] === 'wait'));
   const old = end(process.pid);
   assert.ok(!old.calls.some((c) => c[1] === 'stow'));
   const entry = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);

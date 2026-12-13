@@ -46,7 +46,7 @@ export class Daemons extends Context.Service<
         // a plugin living in the host process keeps them as plain children.
         readonly detached?: boolean;
         readonly ownerId?: string;
-        readonly watchOnly?: boolean;
+        readonly watchOnly?: 'binding' | 'idle';
         // Arguments after <namespace> <key> <hostPid>.
         readonly extra?: ReadonlyArray<string>;
       },
@@ -94,7 +94,8 @@ const DaemonsOnly = Layer.effect(Daemons)(
             yield* withReceiverLock(
               session,
               Effect.suspend(() => {
-                if (watchOnly && currentReceiver(session)?.ownerId !== ownerId) return Effect.void;
+                const current = currentReceiver(session);
+                if (watchOnly !== 'binding' && current?.ownerId && current.ownerId !== ownerId) return Effect.void;
                 return registration;
               }),
             );

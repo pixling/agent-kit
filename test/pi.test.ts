@@ -183,6 +183,7 @@ test('reload releases the idle watch without stowing', async () => {
     const id = 'pi-idle-reload';
     const c = ctx('tui', id);
     await emit('session_start', { reason: 'startup' }, c);
+    await until(() => entry(id)?.receive === true);
     await until(() => entry(id)?.receive === false);
     await emit('session_shutdown', { reason: 'reload' }, c);
     assert.equal(entry(id), undefined);
@@ -217,10 +218,14 @@ test('a late shutdown cannot stow or remove the replacement listener for the sam
   assert.equal(entry(id), undefined);
 });
 
-for (const operation of ['resident.ensure', 'message.send']) {
-  test(`shutdown has one two-second budget even with ${operation} pending`, async () => {
+for (const [operation, reason] of [
+  ['resident.ensure', 'quit'],
+  ['resident.ensure', 'reload'],
+  ['message.send', 'quit'],
+] as const) {
+  test(`${reason} has one two-second budget even with ${operation} pending`, async () => {
     const { emit, ctx } = load();
-    const id = `pi-slow-${operation}`;
+    const id = `pi-slow-${operation}-${reason}`;
     const c = ctx('tui', id);
     const cli = process.env.PIXLING_CLI!;
     const slow = path.join(dir, `${id}.mjs`);
@@ -243,13 +248,13 @@ process.stdout.write = (line) => {
       await emit('message_end', { message: { role: 'assistant', content: id } }, c);
       await until(() => calls().some((x) => x[1] === operation.split('.')[1] && x.includes(id)));
       const start = performance.now();
-      await emit('session_shutdown', { reason: operation === 'resident.ensure' ? 'reload' : 'quit' }, c);
+      await emit('session_shutdown', { reason }, c);
       const elapsed = performance.now() - start;
       assert.ok(elapsed < 2400, `pi waited ${elapsed} ms`);
     } finally {
       process.env.PIXLING_CLI = cli;
     }
-    if (operation === 'message.send') {
+    if (reason === 'quit') {
       await until(() => entry(id)?.retryStow === true);
       assert.equal(entry(id)?.receive, false);
     } else {

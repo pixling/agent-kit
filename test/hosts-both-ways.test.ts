@@ -396,19 +396,24 @@ test('a session left alone stops listening, and starts again with its next activ
   const r = runHost(
     `${V2}
     emit('session.created', { sessionID: 'ses_a' });
-    await sleep(1800);
-    const pidsDuring = (await import('node:child_process')).execSync('pgrep -P ' + process.pid + ' -f [r]eceiver-daemon || true').toString().trim();
-    await sleep(800);
-    const pidsAfter = (await import('node:child_process')).execSync('pgrep -P ' + process.pid + ' -f [r]eceiver-daemon || true').toString().trim();
+    const dir = process.env.XDG_CACHE_HOME + '/pixling-proxy/.receiver-hub/entries';
+    const entry = () => JSON.parse(fs.readFileSync(dir + '/' + fs.readdirSync(dir).find(f => f.endsWith('.json')), 'utf8'));
+    await sleep(900);
+    const active = entry();
+    await sleep(1700);
+    const idle = entry();
     emit('session.text.ended', { sessionID: 'ses_a', text: 'back' });
     await sleep(1000);
-    report({ pidsDuring, pidsAfter });
+    report({ active, idle, resumed: entry() });
     stop();
     process.exit(0);
   `,
     { 'inbox receive': { exit: 3, error: { code: 'x' } } },
     { PIXLING_PROXY_IDLE_CLOSE_MS: '1500' },
   );
-  assert.equal(r.report.pidsAfter, '', 'no receiver left once idle');
+  assert.equal(r.report.active.receive, true);
+  assert.equal(r.report.idle.receive, false);
+  assert.equal(r.report.idle.stowOnExit, true);
+  assert.equal(r.report.resumed.receive, true);
   assert.deepEqual(r.sent, [['client:opencode/ses_a', 'back']]);
 }, 30_000);

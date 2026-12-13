@@ -56,7 +56,7 @@ const listen = Effect.fn('hook.listen')(function* (input: HookInput, takeover = 
   const daemons = yield* Daemons;
   const hostPid = yield* host.pid;
   const session = yield* CurrentSession;
-  yield* withReceiverLock(
+  return yield* withReceiverLock(
     session,
     Effect.gen(function* () {
       const current = currentReceiver(session);
@@ -70,21 +70,22 @@ const listen = Effect.fn('hook.listen')(function* (input: HookInput, takeover = 
         return;
       yield* daemons.start(RECEIVER, { hostPid });
       if (host.onSessionStart) yield* host.onSessionStart({ sessionId: input.sessionId, hostPid });
+      return true;
     }),
   );
 });
 
 // Binds the resident and starts what lets the user write to it.
-const connect = Effect.fn('hook.connect')(function* (input: HookInput, unattended: boolean) {
+const connect = Effect.fn('hook.connect')(function* (input: HookInput, unattended: boolean, takeover = false) {
   const state = yield* ensureResident();
-  if (state === 'onDesk' && !unattended) yield* listen(input, true);
+  if (state === 'onDesk' && !unattended && !(yield* listen(input, takeover))) return null;
   return state;
 });
 
 const sessionStart = Effect.fn('hook.sessionStart')(function* (input: HookInput, unattended: boolean) {
   const host = yield* HookHost;
   yield* forgetOldSessions;
-  const state = yield* connect(input, unattended);
+  const state = yield* connect(input, unattended, true);
   yield* Effect.logInfo(`session-start ensure=${state}`);
   if (state !== 'onDesk') return NOTHING;
   // After a compaction the conversation goes on, and what waits still has to show.
