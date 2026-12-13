@@ -283,7 +283,7 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
           // Placement may finish before the CLI replies. Keep the exit watch
           // even if the host quits while that reply is still in flight.
           const daemons = yield* Daemons;
-          const watch = listen && config.stowOnExit;
+          const watch = listen && (config.receive || config.stowOnExit);
           if (watch)
             yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false, watchOnly: 'binding', ownerId });
           const state = yield* ensureResident();

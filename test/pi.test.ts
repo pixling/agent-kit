@@ -218,6 +218,32 @@ test('a late shutdown cannot stow or remove the replacement listener for the sam
   assert.equal(entry(id), undefined);
 });
 
+test('resuming with auto-stow off takes over the previous listener', async () => {
+  const old = load();
+  const next = load();
+  const id = 'pi-resume-no-stow';
+  const c = old.ctx('tui', id);
+  await old.emit('session_start', { reason: 'startup' }, c);
+  await until(() => !!entry(id)?.ownerId);
+  const first = entry(id)!.ownerId;
+  process.env.PIXLING_PROXY_RECEIVE = '1';
+  process.env.PIXLING_PROXY_STOW_ON_EXIT = '0';
+  try {
+    await next.emit('session_start', { reason: 'resume' }, c);
+    await until(() => calls().filter((x) => x[1] === 'ensure' && x.includes(id)).length === 2);
+    await old.emit('session_shutdown', { reason: 'quit' }, c);
+    await until(() => entry(id)?.receive === true);
+    assert.notEqual(entry(id)?.ownerId, first);
+    assert.equal(entry(id)?.stowOnExit, false);
+    await next.emit('session_shutdown', { reason: 'quit' }, c);
+    assert.equal(entry(id), undefined);
+    assert.ok(!calls().some((x) => x[1] === 'stow' && x.includes(`client:pi/${id}`)));
+  } finally {
+    process.env.PIXLING_PROXY_RECEIVE = '0';
+    delete process.env.PIXLING_PROXY_STOW_ON_EXIT;
+  }
+});
+
 for (const [operation, reason] of [
   ['resident.ensure', 'quit'],
   ['resident.ensure', 'reload'],
