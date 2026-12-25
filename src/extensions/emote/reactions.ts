@@ -91,8 +91,9 @@ const clipCut = (clip: string, look: Step, extra: Step = {}): Step => ({
   look,
   ...extra,
 });
-const PLEASED = { motionTempo: 'veryFast' };
-const DOWNCAST = { motionTempo: 'slow', tone: { brightness: -1, saturation: -2 } };
+// In percent: of the clip's normal speed, and of its colours (brightness 0 is as drawn).
+const PLEASED = { motionTempo: 200 };
+const DOWNCAST = { motionTempo: 50, tone: { brightness: -18, saturation: 30 } };
 
 // One way to react: plain steps every resident can play, or steps built from its
 // traits (null when it lacks what they need).
