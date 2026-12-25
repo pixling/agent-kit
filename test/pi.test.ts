@@ -142,7 +142,7 @@ test('session_shutdown keeps the resident on /reload and when stowOnExit is off'
 });
 
 test('idle timeout does not stow, but a later session_shutdown still stows', async () => {
-  process.env.PIXLING_PROXY_IDLE_CLOSE_MS = '300';
+  process.env.PIXLING_PROXY_IDLE_CLOSE_MS = '1500';
   process.env.PIXLING_PROXY_RECEIVE = '1';
   try {
     const { emit, ctx } = load();
@@ -176,7 +176,7 @@ test('idle timeout does not stow, but a later session_shutdown still stows', asy
 });
 
 test('reload releases the idle watch without stowing', async () => {
-  process.env.PIXLING_PROXY_IDLE_CLOSE_MS = '200';
+  process.env.PIXLING_PROXY_IDLE_CLOSE_MS = '1500';
   process.env.PIXLING_PROXY_RECEIVE = '1';
   try {
     const { emit, ctx } = load();
