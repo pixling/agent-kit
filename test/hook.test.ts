@@ -8,7 +8,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assetOrder, randomPick } from '../src/core/Conversation.ts';
-import { startedAt } from '../src/runtimes/process.ts';
 import { entryId } from '../src/runtimes/ReceiverHub.ts';
 import { M1, M2 } from './contract/ids.ts';
 
@@ -1336,7 +1335,7 @@ test('a prompt after Pixling came up connects: binds, starts the receiver and sa
   assert.ok(r.calls.some((c) => c[1] === 'ensure'));
   assert.match(r.json.hookSpecificOutput.additionalContext, /A Pixling resident is bound/);
   const hubLock = path.join(cache, 'pixling-proxy', '.desk', 'receiver-hub-2.lock');
-  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries', `${entryId('claude-code', sid)}.json`);
   assert.ok(fs.existsSync(entry), 'the session is registered in the receiver hub');
   assert.ok(fs.existsSync(hubLock), 'the shared receiver hub holds its lock');
   process.kill(Number(fs.readFileSync(hubLock, 'utf8').split(' ')[0]), 'SIGTERM');
@@ -1352,7 +1351,7 @@ test("session-end stops the session's receiver and frees its lock", () => {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-end-'));
   const env = { XDG_CACHE_HOME: cache };
   run('claude-code', 'session-start', { session_id: sid }, { 'resident ensure': ENSURED }, env);
-  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries', `${entryId('claude-code', sid)}.json`);
   const hubLock = path.join(cache, 'pixling-proxy', '.desk', 'receiver-hub-2.lock');
   assert.ok(fs.existsSync(entry));
   assert.ok(fs.existsSync(hubLock));
@@ -1422,7 +1421,7 @@ test('late session-end cannot stow a session resumed by a new host', () => {
   assert.ok(!waiter.calls.some((c) => c[0] === 'inbox' && c[1] === 'wait'));
   const old = end(process.pid);
   assert.ok(!old.calls.some((c) => c[1] === 'stow'));
-  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries', `${entryId('claude-code', sid)}.json`);
   assert.equal(JSON.parse(fs.readFileSync(entry, 'utf8')).hostPid, process.ppid);
   assert.ok(end(process.ppid).calls.some((c) => c[1] === 'stow'));
 });
@@ -1456,7 +1455,13 @@ test('a T3 Code conversation keeps its resident while T3 Code restarts claude', 
     const started = t3('session-start', 0, { source: 'startup' });
     assert.match(started.json.hookSpecificOutput.additionalContext, /A Pixling resident is bound/);
     // The resident follows T3 Code (here the test runner, which started `claude`).
-    const entry = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+    const entry = path.join(
+      cache,
+      'pixling-proxy',
+      '.receiver-hub-2',
+      'entries',
+      `${entryId('claude-code', sid)}.json`,
+    );
     assert.equal(JSON.parse(fs.readFileSync(entry, 'utf8')).hostPid, process.pid);
     assert.ok(!stowed(t3('session-end', 0, { reason: 'other' })));
     hosts[0]!.kill();
@@ -1513,7 +1518,7 @@ test('claude dying while its first hook connects leaves the resident to T3 Code'
   // Longer than the hub takes to notice a host that is gone.
   await new Promise((resolve) => setTimeout(resolve, 2_500));
   const base = path.join(dir, 'cache', 'pixling-proxy');
-  const entry = path.join(base, '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+  const entry = path.join(base, '.receiver-hub-2', 'entries', `${entryId('claude-code', sid)}.json`);
   assert.equal(JSON.parse(fs.readFileSync(entry, 'utf8')).hostPid, process.pid);
   assert.ok(!fs.readFileSync(log, 'utf8').includes('"stow"'));
   process.kill(
@@ -1647,7 +1652,7 @@ test('session-start with receive=0 still registers a host-exit watch entry when 
   const entryPath = path.join(
     cache,
     'pixling-proxy',
-    '.receiver-hub',
+    '.receiver-hub-2',
     'entries',
     `${entryId('claude-code', sid)}.json`,
   );
@@ -1665,7 +1670,7 @@ test("a turn's end starts the session's receiver again when it is not running", 
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-again-'));
   const env = { XDG_CACHE_HOME: cache };
   run('claude-code', 'session-start', { session_id: sid }, { 'resident ensure': ENSURED }, env);
-  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+  const entry = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries', `${entryId('claude-code', sid)}.json`);
   const hubLock = path.join(cache, 'pixling-proxy', '.desk', 'receiver-hub-2.lock');
   assert.ok(fs.existsSync(entry));
   const first = Number(fs.readFileSync(hubLock, 'utf8').split(' ')[0]);
@@ -1803,7 +1808,7 @@ test('codex: stop hold skips waiting when the resident is disconnected', () => {
 const resting = (name: string) => {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), `pixling-${name}-`));
   const base = path.join(cache, 'pixling-proxy');
-  const entry = path.join(base, '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+  const entry = path.join(base, '.receiver-hub-2', 'entries', `${entryId('claude-code', sid)}.json`);
   const state = path.join(base, 'claude-code', sid);
   const env = { XDG_CACHE_HOME: cache, CLAUDE_PID: String(process.pid) };
   return {
@@ -1835,9 +1840,10 @@ const resting = (name: string) => {
       let err = '';
       child.stderr.on('data', (chunk) => (err += chunk));
       child.stdin.end(JSON.stringify({ session_id: sid, ...payload }));
-      return new Promise<{ code: number | null; err: string }>((resolve) =>
+      const done = new Promise<{ code: number | null; err: string }>((resolve) =>
         child.on('close', (code) => resolve({ code, err })),
       );
+      return Object.assign(done, { kill: () => child.kill('SIGKILL') });
     },
   };
 };
@@ -2023,14 +2029,119 @@ test('a wait that comes after the end never asks for the resident', async () => 
   assert.deepEqual(opsIn(log), []);
 }, 30_000);
 
-test('the hub of an earlier version, which put residents away for good, is replaced', () => {
-  const { hook, base } = resting('old-hub');
-  const old = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-  fs.mkdirSync(path.join(base, '.desk'), { recursive: true });
-  fs.writeFileSync(path.join(base, '.desk', 'receiver-hub.lock'), `${old.pid} ${startedAt(old.pid!)}`);
-  hook('session-start', { source: 'startup' });
-  assert.equal(fs.existsSync(path.join(base, '.desk', 'receiver-hub.lock')), false);
-  assert.ok(fs.existsSync(path.join(base, '.desk', 'receiver-hub-2.lock')));
-  hook('session-end');
-  return new Promise<void>((resolve) => (old.signalCode ? resolve() : old.on('exit', () => resolve())));
-});
+// A hub of version 0.1.51 as far as another hub can tell: it takes every entry of its own
+// registry whose host is gone, and puts that resident away for good.
+const OLD_HUB = `
+const fs = require('node:fs');
+const [dir, log] = process.argv.slice(1);
+fs.writeFileSync(log, '');
+setInterval(() => {
+  for (const name of fs.readdirSync(dir)) {
+    const entry = JSON.parse(fs.readFileSync(dir + '/' + name, 'utf8'));
+    try { process.kill(entry.hostPid, 0); } catch {
+      fs.rmSync(dir + '/' + name);
+      fs.appendFileSync(log, entry.key + '\\n');
+    }
+  }
+}, 20);
+`;
+
+test('a T3 Code conversation taken over from an earlier version only rests, though its hub runs on', async () => {
+  const { beside, entry, base, env } = resting('old-hub');
+  const log = path.join(env.XDG_CACHE_HOME, 'calls.jsonl');
+  const putAway = path.join(env.XDG_CACHE_HOME, 'old-hub.log');
+  fs.writeFileSync(log, '');
+  // T3 Code, and the claude it started.
+  const t3 = spawn(
+    process.execPath,
+    [
+      '-e',
+      `const claude = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', '--permission-prompt-tool=stdio'], { stdio: 'ignore' });
+       console.log(claude.pid);
+       setInterval(() => {}, 1000);`,
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  const claude = await new Promise<number>((resolve) => t3.stdout.once('data', (pid) => resolve(Number(pid))));
+  // Both conversations were registered by the earlier version, for all of T3 Code.
+  const dir = path.join(base, '.receiver-hub', 'entries');
+  fs.mkdirSync(dir, { recursive: true });
+  const register = (key: string) =>
+    fs.writeFileSync(
+      path.join(dir, `${entryId('claude-code', key)}.json`),
+      JSON.stringify({ namespace: 'claude-code', key, hostPid: t3.pid, registeredAt: 1, stowOnExit: true }),
+    );
+  register(sid);
+  register('still-old');
+  let old: ReturnType<typeof spawn> | undefined;
+  try {
+    const as = {
+      CLAUDE_PID: String(claude),
+      CLAUDE_CODE_ENTRYPOINT: 't3-code',
+      CLAUDE_CODE_SESSION_ATTENDED: '0',
+      T3CODE_THREAD_ID: '6bbbd17d-e517-4094-8666-ee438bb83f57',
+      PIXLING_PROXY_HOST_CHECK_MS: '50',
+    };
+    await beside('session-start', { source: 'resume' }, {}, log, as);
+    assert.equal(entry().hostPid, t3.pid);
+    assert.deepEqual(fs.readdirSync(dir), [`${entryId('claude-code', 'still-old')}.json`]);
+    old = spawn(process.execPath, ['-e', OLD_HUB, dir, putAway], { stdio: 'ignore' });
+    await eventually('the old hub runs', () => fs.existsSync(putAway));
+    // A hook of the old version, late, registers the conversation there once more. The
+    // end of the next turn takes it back.
+    register(sid);
+    await beside('stop', { last_assistant_message: 'Hi.' }, {}, log, as);
+    t3.kill('SIGKILL');
+    await eventually('both hubs saw it', () => entry() === null && fs.readdirSync(dir).length === 0);
+    await eventually('it rests', () => fs.readFileSync(log, 'utf8').includes('"--rest"'));
+    assert.equal(fs.readFileSync(putAway, 'utf8'), 'still-old\n', 'the old hub keeps to its own sessions');
+  } finally {
+    t3.kill('SIGKILL');
+    old?.kill('SIGKILL');
+    process.kill(claude, 'SIGKILL');
+  }
+}, 30_000);
+
+// The start hook is killed with the host while the desk is still at it: there is nothing
+// to rest yet at the end, and nobody left to rest what the desk then brings.
+const cutShort = async (name: string) => {
+  const session = resting(name);
+  const log = path.join(session.env.XDG_CACHE_HOME, 'calls.jsonl');
+  fs.writeFileSync(log, '');
+  const start = session.beside(
+    'session-start',
+    { source: 'startup' },
+    { 'resident ensure': { ...ENSURED, delayMs: 9000 } },
+    log,
+  );
+  await eventually('the desk was asked', () => opsIn(log).includes('resident ensure'));
+  start.kill();
+  await start;
+  await session.beside(
+    'session-end',
+    { reason: 'other' },
+    { 'resident stow': { error: { code: 'targetNotFound' } } },
+    log,
+  );
+  assert.deepEqual(opsIn(log), ['resident ensure', 'resident stow']);
+  assert.ok(session.entry().retryAt > Date.now(), 'not at once');
+  return { ...session, log };
+};
+
+test('a resident that comes after a quick exit cut its start short is rested, with one more try', async () => {
+  const { entry, log } = await cutShort('quick-exit');
+  await eventually('tried again', () => opsIn(log).length === 3);
+  await eventually('and done', () => entry() === null);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.deepEqual(opsIn(log), ['resident ensure', 'resident stow', 'resident stow'], 'once, whatever came of it');
+}, 30_000);
+
+test('a session resumed before that try keeps its resident', async () => {
+  const { beside, entry, log } = await cutShort('quick-return');
+  const { retryAt } = entry();
+  await beside('session-start', { source: 'resume' }, {}, log);
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, retryAt - Date.now()) + 1000));
+  assert.deepEqual(opsIn(log).filter((op) => op === 'resident stow').length, 1);
+  assert.deepEqual([entry().receive, entry().retryAt, entry().binding], [true, undefined, undefined]);
+  await beside('session-end', { reason: 'other' }, {}, log);
+}, 30_000);

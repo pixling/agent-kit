@@ -910,7 +910,7 @@ describe('restResident', () => {
   it.effect('rests the resident: the session ended, and nobody put it away', () => {
     const { seen, layer } = harness({ bound: true });
     return Effect.gen(function* () {
-      assert.isTrue(yield* restResident());
+      assert.strictEqual(yield* restResident(), 'done');
       assert.deepStrictEqual(seen.rested, ['client:test/k']);
       assert.isTrue(seen.ended);
       assert.isFalse(seen.stowed);
@@ -921,17 +921,17 @@ describe('restResident', () => {
     const { seen, layer } = harness({ bound: true });
     seen.stowed = true;
     return Effect.gen(function* () {
-      assert.isTrue(yield* restResident());
+      assert.strictEqual(yield* restResident(), 'done');
       assert.deepStrictEqual(seen.rested, []);
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect('is done when the resident is off the desk already, and not when the desk was not told', () => {
+  it.effect('tells a resident that was off the desk already from a desk that was not told', () => {
     const gone = harness({ bound: true, restRefused: 'targetNotFound' });
     const down = harness({ bound: true, unavailable: true });
     return Effect.gen(function* () {
-      assert.isTrue(yield* restResident().pipe(Effect.provide(gone.layer)));
-      assert.isFalse(yield* restResident().pipe(Effect.provide(down.layer)));
+      assert.strictEqual(yield* restResident().pipe(Effect.provide(gone.layer)), 'offDesk');
+      assert.strictEqual(yield* restResident().pipe(Effect.provide(down.layer)), 'failed');
       assert.isTrue(down.seen.ended, 'the session ended all the same');
     });
   });

@@ -128,22 +128,26 @@ export const ensureResident = Effect.fn('ensureResident')(function* (
 });
 
 // The session ended, or its host is gone: its resident leaves the desk until the session
-// goes on. Ended either way, even when the desk cannot be told: false then, to try again.
+// goes on. Ended either way, even when the desk cannot be told (`failed`, to try again).
+// `offDesk`: there was none to rest, now.
+export type RestOutcome = 'done' | 'offDesk' | 'failed';
 export const restResident = Effect.fn('restResident')(function* (): Effect.fn.Return<
-  boolean,
+  RestOutcome,
   never,
   CurrentSession | SessionStore | Desk
 > {
   const session = yield* CurrentSession;
   const store = yield* SessionStore;
-  if (yield* store.isStowed) return true;
+  if (yield* store.isStowed) return 'done';
   yield* store.setEnded(true);
   const desk = yield* Desk;
   return yield* desk.rest(session.selector).pipe(
     Effect.andThen(Effect.logInfo(`${session.selector} rests`)),
-    Effect.as(true),
+    Effect.as('done' as const),
     Effect.catchTag('DeskError', (error) =>
-      Effect.logInfo(`${session.selector} rest ${error.summary}`).pipe(Effect.as(error.offDesk)),
+      Effect.logInfo(`${session.selector} rest ${error.summary}`).pipe(
+        Effect.as(error.offDesk ? ('offDesk' as const) : ('failed' as const)),
+      ),
     ),
   );
 });

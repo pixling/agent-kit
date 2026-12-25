@@ -67,7 +67,7 @@ test('entryExpiredReason expires dead host pids and idle sessions even with a li
 test('the shared hub multiplexes multiple sessions over one pixling child and exits when empty', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-test-'));
   const cache = path.join(dir, 'cache');
-  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
   fs.mkdirSync(entriesDir, { recursive: true });
   const calls = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(calls, '');
@@ -154,7 +154,7 @@ test('the shared hub multiplexes multiple sessions over one pixling child and ex
 test('the shared hub falls back to per-key inbox receive if CLI rejects --multiplex with exit 64', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-fallback-'));
   const cache = path.join(dir, 'cache');
-  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
   fs.mkdirSync(entriesDir, { recursive: true });
   const calls = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(calls, '');
@@ -209,7 +209,7 @@ test('the shared hub falls back to per-key inbox receive if CLI rejects --multip
 test('the shared hub expires dead-host entries on reconcile and cleans up entry files', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-expire-'));
   const cache = path.join(dir, 'cache');
-  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
   fs.mkdirSync(entriesDir, { recursive: true });
   const calls = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(calls, '');
@@ -253,7 +253,7 @@ test('the shared hub expires dead-host entries on reconcile and cleans up entry 
 test('the shared hub restarts a crashed multiplex child and re-adds active sessions', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-restart-'));
   const cache = path.join(dir, 'cache');
-  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
   fs.mkdirSync(entriesDir, { recursive: true });
   const calls = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(calls, '');
@@ -310,7 +310,7 @@ exec ${JSON.stringify(path.join(root, 'test/fake-pixling.mjs'))} "$@"
 test('the shared hub stows a resident promptly when its host is force-killed (SIGKILL)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-kill-stow-'));
   const cache = path.join(dir, 'cache');
-  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
   fs.mkdirSync(entriesDir, { recursive: true });
   const calls = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(calls, '');
@@ -373,7 +373,7 @@ test('the shared hub stows a resident promptly when its host is force-killed (SI
 test('the shared hub watches host exit without holding inbox when receive=false, and does not stow on idle', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-watch-only-'));
   const cache = path.join(dir, 'cache');
-  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
   fs.mkdirSync(entriesDir, { recursive: true });
   const calls = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(calls, '');
@@ -466,7 +466,7 @@ test('a session registered again before the hub gets to it keeps its resident', 
   const file = path.join(
     cache,
     'pixling-proxy',
-    '.receiver-hub',
+    '.receiver-hub-2',
     'entries',
     `${entryId(pair.namespace, pair.key)}.json`,
   );
@@ -520,10 +520,60 @@ test('a session registered again before the hub gets to it keeps its resident', 
   }
 }, 20_000);
 
+test('a host killed before its resident came gets one later try, and only that', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-late-'));
+  const cache = path.join(dir, 'cache');
+  const calls = path.join(dir, 'calls.jsonl');
+  fs.writeFileSync(calls, '');
+  const scenario = path.join(dir, 'scenario.json');
+  fs.writeFileSync(scenario, JSON.stringify({ 'resident stow': { error: { code: 'targetNotFound' } } }));
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
+  fs.mkdirSync(entriesDir, { recursive: true });
+  // One was still being asked for; the other had come, and has left the desk since.
+  for (const [key, binding] of [
+    ['late-1', true],
+    ['left-1', false],
+  ] as const) {
+    fs.writeFileSync(
+      path.join(entriesDir, `${entryId('pi', key)}.json`),
+      JSON.stringify({
+        namespace: 'pi',
+        key,
+        hostPid: 999_999,
+        registeredAt: 1,
+        receive: false,
+        stowOnExit: true,
+        binding,
+      }),
+    );
+  }
+  const hub = spawn(process.execPath, [hubScript, '--hub'], {
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      PIXLING_CLI: path.join(root, 'test/fake-pixling.mjs'),
+      FAKE_LOG: calls,
+      FAKE_SCENARIO: scenario,
+      XDG_CACHE_HOME: cache,
+      XDG_CONFIG_HOME: path.join(dir, 'config'),
+    },
+  });
+  try {
+    const began = Date.now();
+    assert.equal(await new Promise<number | null>((resolve) => hub.once('exit', (c) => resolve(c))), 0);
+    assert.ok(Date.now() - began > 4500, 'it stayed for the later try');
+    const logged = fs.readFileSync(calls, 'utf8');
+    assert.equal(logged.split('client:pi/late-1').length - 1, 2);
+    assert.equal(logged.split('client:pi/left-1').length - 1, 1);
+  } finally {
+    if (hub.exitCode === null) hub.kill('SIGTERM');
+  }
+}, 20_000);
+
 test('a stow the app refuses as malformed is said on the resident, by a hub that knows no author', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-refused-'));
   const cache = path.join(dir, 'cache');
-  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
   fs.mkdirSync(entriesDir, { recursive: true });
   const requests = path.join(dir, 'rpc.jsonl');
   const scenario = path.join(dir, 'scenario.json');
@@ -585,7 +635,7 @@ test('a stow the app refuses as malformed is said on the resident, by a hub that
 test('the shared hub never attaches receive=false entries on multiplex exit-64 fallback or restart', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-mixed-'));
   const cache = path.join(dir, 'cache');
-  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub-2', 'entries');
   fs.mkdirSync(entriesDir, { recursive: true });
   const calls = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(calls, '');

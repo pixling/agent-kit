@@ -13,6 +13,7 @@ import {
   relay,
   showPending,
   restResident,
+  type RestOutcome,
   turnEnded,
 } from '../../core/Conversation.ts';
 import { loadConfig } from '../../core/config.ts';
@@ -224,22 +225,24 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
       // A restart or explicit close supersedes an idle timeout.
       if (open.has(id) || (watch && !idleClosed.has(id))) return;
       showing.delete(id);
-      let retryStow = false;
+      let rest: RestOutcome | undefined;
       if (interactive && reason === 'stow' && config.stowOnExit) {
-        retryStow = !(await inSession(
+        rest = await inSession(
           id,
           CurrentSession.use((session) =>
             withReceiverLock(
               session,
               Effect.suspend(() => {
                 const owner = currentReceiver(session)?.ownerId;
-                return owner && owner !== ownerId ? Effect.succeed(true) : restResident();
+                return owner && owner !== ownerId ? Effect.succeed('done' as const) : restResident();
               }),
             ),
-          ).pipe(Effect.timeoutOrElse({ duration: STOW_ON_EXIT_TIMEOUT, orElse: () => Effect.succeed(false) })),
-          false,
+          ).pipe(
+            Effect.timeoutOrElse({ duration: STOW_ON_EXIT_TIMEOUT, orElse: () => Effect.succeed('failed' as const) }),
+          ),
+          'failed' as const,
           shutdown.signal,
-        ));
+        );
         if (open.has(id)) return;
       }
       // The relay belongs to the session scope. The registration can outlive it.
@@ -252,7 +255,7 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
             if (watch && (yield* store.isBound)) {
               yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false, watchOnly: 'idle', ownerId });
             } else {
-              yield* daemons.stop(RECEIVER, ownerId, retryStow);
+              yield* daemons.stop(RECEIVER, ownerId, rest);
             }
           }),
           undefined,

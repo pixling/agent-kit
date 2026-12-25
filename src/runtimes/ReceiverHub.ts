@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Effect } from 'effect';
+import type { RestOutcome } from '../core/Conversation.ts';
 import { alive, startedAtBatch } from './process.ts';
 import { cacheBase, deskLocks, lastActive } from './SessionFiles.ts';
 
@@ -12,10 +13,10 @@ const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
 
 export const HUB_LOCK = 'receiver-hub-2';
-// The hub of versions up to 0.1.51, which put a resident away for good when its host
-// was gone. It runs for as long as any session does, so the new one replaces it.
-export const OLD_HUB_LOCK = 'receiver-hub';
-export const RECEIVER_HUB_DIR = '.receiver-hub';
+export const RECEIVER_HUB_DIR = '.receiver-hub-2';
+// The registry of versions up to 0.1.51, whose hub puts a resident away for good when its
+// host is gone. It runs on beside this one for as long as such a session does.
+const OLD_RECEIVER_HUB_DIR = '.receiver-hub';
 export const FORWARDER_HUB_LOCK = 'codex-forwarder-hub';
 export const FORWARDER_HUB_DIR = '.codex-forwarder-hub';
 
@@ -29,7 +30,10 @@ export interface HubEntry {
   readonly receive?: boolean | undefined;
   readonly stowOnExit?: boolean | undefined;
   readonly ownerId?: string | undefined;
-  readonly retryStow?: boolean | undefined;
+  // Registered before the resident was asked for, and nothing has answered since.
+  readonly binding?: boolean | undefined;
+  // The session is over, and its resident is still to rest: one try, at this time.
+  readonly retryAt?: number | undefined;
   readonly extra?: ReadonlyArray<string> | undefined;
 }
 
@@ -70,6 +74,10 @@ export const removeHubEntry = (
     }
   });
 
+// The session is this version's from here on: the hub of an earlier one must not see it.
+export const leaveOldHub = ({ namespace, key }: Pair): Effect.Effect<void> =>
+  removeHubEntry(namespace, key, OLD_RECEIVER_HUB_DIR);
+
 export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR, only?: string): HubEntry[] => {
   const dir = hubEntriesDir(hubDir);
   let files: string[];
@@ -105,7 +113,8 @@ export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR, only?: string)
           receive: raw.receive !== false,
           stowOnExit: raw.stowOnExit === true,
           ownerId: typeof raw.ownerId === 'string' ? raw.ownerId : undefined,
-          retryStow: raw.retryStow === true,
+          binding: raw.binding === true,
+          retryAt: typeof raw.retryAt === 'number' && Number.isFinite(raw.retryAt) ? raw.retryAt : undefined,
           ...(extra && extra.length ? { extra } : {}),
         });
       }
@@ -120,6 +129,16 @@ type Pair = Pick<HubEntry, 'namespace' | 'key'>;
 
 export const currentReceiver = ({ namespace, key }: Pair) =>
   readHubEntries(RECEIVER_HUB_DIR, `${entryId(namespace, key)}.json`)[0];
+
+// The resident was off the desk while still being asked for: the hook that asked may be
+// gone, and the desk may bring it yet. That is looked at once more, after this long.
+const LATE_ARRIVAL_MS = 5000;
+
+// When to try again to rest the resident of an entry, or null: it rests, or is not there.
+export const restAgainAt = (entry: HubEntry, rest: RestOutcome): number | null => {
+  if (rest === 'failed') return Date.now();
+  return rest === 'offDesk' && entry.binding ? Date.now() + LATE_ARRIVAL_MS : null;
+};
 
 // A resume and an old host's shutdown can race across processes. Serialize the
 // owner check and the desk operation with registration for just this pair.

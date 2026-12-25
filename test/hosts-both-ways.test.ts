@@ -397,7 +397,7 @@ test('a session left alone stops listening, and starts again with its next activ
   const r = runHost(
     `${V2}
     emit('session.created', { sessionID: 'ses_a' });
-    const dir = process.env.XDG_CACHE_HOME + '/pixling-proxy/.receiver-hub/entries';
+    const dir = process.env.XDG_CACHE_HOME + '/pixling-proxy/.receiver-hub-2/entries';
     const entry = () => JSON.parse(fs.readFileSync(dir + '/' + fs.readdirSync(dir).find(f => f.endsWith('.json')), 'utf8'));
     await sleep(900);
     const active = entry();

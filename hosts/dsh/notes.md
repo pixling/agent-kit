@@ -31,7 +31,7 @@ tilting its head at a question, turn reactions on in the settings
 | Your reply to the agent | Any time. It steers the session: an idle one starts a turn, a running one reads it at its next step |
 | What the agent writes | As it goes: each assistant message as it ends (`assistant/message`), and the reply when a turn completes (`turn/end`, skipped if it just showed). `show` in the settings decides which of it shows, including tool names (`tool/call`) and reasoning |
 | Permission prompts | Asked on the resident while the dsh UI asks too (`approval/request`); the first answer wins and the other is withdrawn |
-| Auto-stow on exit | On by default (`stowOnExit`). Puts active residents away on server teardown or via the shared host watcher if the dsh process exits or is force-killed |
+| Auto-stow on exit | On by default (`stowOnExit`). Takes active residents off the desk on server teardown or via the shared host watcher if the dsh process exits or is force-killed. The next turn of the same session brings the same one back |
 
 Each conversation gets its own resident, bound as `client:dsh/<session id>`, once
 it starts a turn. Subagents get none. Headless, SDK and ACP runs get none either,

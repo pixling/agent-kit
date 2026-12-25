@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Context, Effect, Layer } from 'effect';
+import type { RestOutcome } from '../core/Conversation.ts';
 import { CurrentSession, ProxyConfig, Receiver, SessionStore } from '../core/services.ts';
 import { log } from './log.ts';
 import { nodeRuntime, startedAt } from './process.ts';
@@ -11,10 +12,11 @@ import {
   currentReceiver,
   withReceiverLock,
   HUB_LOCK,
-  OLD_HUB_LOCK,
+  leaveOldHub,
   RECEIVER_HUB_DIR,
   registerHubEntry,
   removeHubEntry,
+  restAgainAt,
 } from './ReceiverHub.ts';
 import { deskLocks, SessionLocks } from './SessionFiles.ts';
 
@@ -25,15 +27,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export interface Daemon {
   readonly lock: string;
   readonly script: string;
-  // `replaces`: the lock of an older hub over the same registry, stopped when this one starts.
-  readonly hub?: { readonly dir: string; readonly lock: string; readonly replaces?: string };
+  readonly hub?: { readonly dir: string; readonly lock: string };
 }
 
 // Keeps the inbox open so the user can type to the resident.
 export const RECEIVER: Daemon = {
   lock: 'receiver',
   script: 'receiver-daemon.mjs',
-  hub: { dir: RECEIVER_HUB_DIR, lock: HUB_LOCK, replaces: OLD_HUB_LOCK },
+  hub: { dir: RECEIVER_HUB_DIR, lock: HUB_LOCK },
 };
 
 export class Daemons extends Context.Service<
@@ -56,7 +57,8 @@ export class Daemons extends Context.Service<
         readonly extra?: ReadonlyArray<string>;
       },
     ): Effect.Effect<void>;
-    stop(daemon: Daemon, ownerId?: string, retryStow?: boolean): Effect.Effect<void>;
+    // `rest`: how resting the session's resident went. The hub tries once more if need be.
+    stop(daemon: Daemon, ownerId?: string, rest?: RestOutcome): Effect.Effect<void>;
   }
 >()('pixling-proxy/runtimes/Daemons') {}
 
@@ -68,6 +70,23 @@ const DaemonsOnly = Layer.effect(Daemons)(
     const store = yield* SessionStore;
     const locks = yield* SessionLocks;
     const config = yield* ProxyConfig;
+    const startHub = Effect.fn('Daemons.startHub')(function* (script: string, lock: string) {
+      const hubLocks = deskLocks();
+      if (!(yield* hubLocks.lock(lock))) return;
+      const child = yield* Effect.sync(() => {
+        const child = spawn(nodeRuntime(), [path.join(here, script), '--hub'], {
+          detached: true,
+          stdio: 'ignore',
+          env: process.env,
+        });
+        child.on('error', (e) => log(`${lock} failed to start: ${e.message}`));
+        child.unref();
+        return child;
+      });
+      if (!child.pid) return yield* hubLocks.unlock(lock);
+      yield* hubLocks.handOver(lock, child.pid);
+      yield* Effect.logInfo(`${session.selector} ${lock} started ${child.pid}`);
+    });
     return Daemons.of({
       start: Effect.fn('Daemons.start')(function* (
         daemon,
@@ -91,10 +110,11 @@ const DaemonsOnly = Layer.effect(Daemons)(
               receive: config.receive && !watchOnly,
               ownerId,
               stowOnExit: isReceiverHub ? config.stowOnExit : false,
+              ...(watchOnly === 'binding' ? { binding: true } : {}),
               ...(extra.length ? { extra } : {}),
             },
             daemon.hub.dir,
-          );
+          ).pipe(Effect.andThen(isReceiverHub ? leaveOldHub(session) : Effect.void));
           if (ownerId) {
             yield* withReceiverLock(
               session,
@@ -106,23 +126,7 @@ const DaemonsOnly = Layer.effect(Daemons)(
             );
           } else yield* registration;
           if (registerOnly) return;
-          const hubLocks = deskLocks();
-          if (yield* hubLocks.lock(daemon.hub.lock)) {
-            if (daemon.hub.replaces) yield* hubLocks.stopHolder(daemon.hub.replaces);
-            const child = yield* Effect.sync(() => {
-              const child = spawn(nodeRuntime(), [path.join(here, daemon.script), '--hub'], {
-                detached: true,
-                stdio: 'ignore',
-                env: process.env,
-              });
-              child.on('error', (e) => log(`${daemon.hub!.lock} failed to start: ${e.message}`));
-              child.unref();
-              return child;
-            });
-            if (!child.pid) return yield* hubLocks.unlock(daemon.hub.lock);
-            yield* hubLocks.handOver(daemon.hub.lock, child.pid);
-            yield* Effect.logInfo(`${session.selector} ${daemon.hub.lock} started ${child.pid}`);
-          }
+          yield* startHub(daemon.script, daemon.hub.lock);
           return;
         }
         if (!(yield* locks.lock(daemon.lock))) return;
@@ -141,15 +145,19 @@ const DaemonsOnly = Layer.effect(Daemons)(
         yield* locks.handOver(daemon.lock, child.pid);
         yield* Effect.logInfo(`${session.selector} ${daemon.lock} started ${child.pid} host=${hostPid ?? 0}`);
       }),
-      stop: Effect.fn('Daemons.stop')(function* (daemon, ownerId, retryStow) {
+      stop: Effect.fn('Daemons.stop')(function* (daemon, ownerId, rest) {
         if (daemon.hub) {
-          const dir = daemon.hub.dir;
+          const { dir, lock } = daemon.hub;
           const release = Effect.gen(function* () {
-            const entry = dir === RECEIVER_HUB_DIR ? currentReceiver(session) : undefined;
+            if (dir !== RECEIVER_HUB_DIR) return yield* removeHubEntry(session.namespace, session.key, dir);
+            const entry = currentReceiver(session);
             if (ownerId && entry?.ownerId !== ownerId) return;
-            if (retryStow && entry?.stowOnExit && !(yield* store.isStowed)) {
-              yield* registerHubEntry({ ...entry, receive: false, retryStow: true });
-            } else yield* removeHubEntry(session.namespace, session.key, dir);
+            yield* leaveOldHub(session);
+            const retryAt = rest && entry?.stowOnExit && !(yield* store.isStowed) ? restAgainAt(entry, rest) : null;
+            if (!entry || retryAt === null) return yield* removeHubEntry(session.namespace, session.key);
+            yield* registerHubEntry({ ...entry, registeredAt: Date.now(), receive: false, retryAt });
+            // It may not run yet: it starts once there is a resident to listen for.
+            yield* startHub(daemon.script, lock);
           });
           if (ownerId) yield* withReceiverLock(session, release);
           else yield* release;

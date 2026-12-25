@@ -21,7 +21,7 @@ tilting its head at a question, turn reactions on in the settings
 | Your reply to the agent | Any time, even when the session is idle |
 | What the agent writes | As it goes: each text as it ends, and the reply when the turn ends (skipped if it just showed). `show` in the settings decides which of it shows, including tool names and reasoning |
 | Permission prompts | Asked on the resident while the TUI asks too. The first answer wins, and the other side stops asking |
-| Auto-stow on exit | On by default (`stowOnExit`). Puts the resident away on `session.deleted`, on plugin teardown, or via the shared host watcher if the OpenCode process exits or is force-killed |
+| Auto-stow on exit | On by default (`stowOnExit`). Takes the resident off the desk on `session.deleted`, on plugin teardown, or via the shared host watcher if the OpenCode process exits or is force-killed. Going on with the session later brings the same one back |
 
 Only your own conversation gets a resident; subagent sessions do not, including
 ones from before the background server restarted.

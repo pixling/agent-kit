@@ -3,7 +3,7 @@
 // Hub mode (default):
 //   receiver-daemon.mjs --hub
 //   One shared process per Mac holds every active session registered under
-//   ~/.cache/pixling-proxy/.receiver-hub/entries/ over one multiplexed
+//   ~/.cache/pixling-proxy/.receiver-hub-2/entries/ over one multiplexed
 //   `pixling --json inbox receive --multiplex` child (falling back cleanly to
 //   per-key `pixling inbox receive` children if an older CLI rejects --multiplex).
 //   Exits automatically once no entries remain.
@@ -13,7 +13,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Clock, Effect, Layer, ManagedRuntime } from 'effect';
+import { Clock, Effect, Layer, ManagedRuntime, Option } from 'effect';
 import { restResident } from '../core/Conversation.ts';
 import { ProxyConfig } from '../core/services.ts';
 import { cliPath } from '../pixling/cli.ts';
@@ -32,7 +32,9 @@ import {
   makeHostAliveCheck,
   pairKey,
   readHubEntries,
+  registerHubEntry,
   removeHubEntry,
+  restAgainAt,
 } from '../runtimes/ReceiverHub.ts';
 import { deskLocks, lastActive, SessionLocks, sessionFiles } from '../runtimes/SessionFiles.ts';
 
@@ -83,6 +85,7 @@ const runHub = (): void => {
   let stowRuntime: ManagedRuntime.ManagedRuntime<Desk | ProxyConfig, never> | null = null;
   let stowRuntimeIdleTimer: ReturnType<typeof setTimeout> | null = null;
   let lastPidReuseCheckAt = 0;
+  let lateTimer: ReturnType<typeof setTimeout> | null = null;
 
   const disposeStowRuntimeNow = () => {
     clearTimer(stowRuntimeIdleTimer);
@@ -124,7 +127,11 @@ const runHub = (): void => {
         const current = currentReceiver(entry);
         if (current?.hostPid !== entry.hostPid || current.registeredAt !== entry.registeredAt) return;
         yield* removeHubEntry(entry.namespace, entry.key);
-        yield* restResident().pipe(Effect.timeoutOption(STOW_TIMEOUT));
+        const rest = yield* restResident().pipe(Effect.timeoutOption(STOW_TIMEOUT));
+        // The host was gone before its resident came. Any other try was the last.
+        if (current.retryAt !== undefined || Option.getOrNull(rest) !== 'offDesk') return;
+        const retryAt = restAgainAt(current, 'offDesk');
+        if (retryAt !== null) yield* registerHubEntry({ ...current, receive: false, retryAt });
       }),
     ).pipe(Effect.provide(sessionFiles({ namespace: entry.namespace, key: entry.key, author: '' })), Effect.ignore);
     void getStowRuntime()
@@ -373,10 +380,15 @@ const runHub = (): void => {
     const checkAlive = makeHostAliveCheck(diskEntries, checkReuse);
     const desired = new Map<string, HubEntry>();
     const toStow: HubEntry[] = [];
+    let nextRetryAt = Infinity;
     for (const entry of diskEntries) {
       const expired = entryExpiredReason(entry, now, checkAlive);
       const id = pairKey(entry.namespace, entry.key);
-      if (entry.stowOnExit && (entry.retryStow || expired === 'hostExited')) {
+      if (entry.retryAt !== undefined && entry.retryAt > now) {
+        // Nothing else can happen to it meanwhile but the session going on.
+        desired.set(id, { ...entry, receive: false });
+        nextRetryAt = Math.min(nextRetryAt, entry.retryAt);
+      } else if (entry.stowOnExit && (entry.retryAt !== undefined || expired === 'hostExited')) {
         toStow.push(entry);
       } else if (expired === 'idle' && entry.stowOnExit && entry.hostPid > 0) {
         // Leave the registration intact so a later turn can wake it.
@@ -412,6 +424,8 @@ const runHub = (): void => {
       }
     }
 
+    clearTimer(lateTimer);
+    lateTimer = nextRetryAt < Infinity ? setTimeout(() => reconcile(), nextRetryAt - now) : null;
     for (const entry of toStow) stowEntry(entry);
     maybeScheduleEmptyExit();
   };
@@ -420,6 +434,7 @@ const runHub = (): void => {
     if (shuttingDown) return;
     shuttingDown = true;
     clearTimer(emptyTimer);
+    clearTimer(lateTimer);
     clearTimer(stowRuntimeIdleTimer);
     clearInterval(sweepTimer);
     clearInterval(hostCheckTimer);
@@ -460,7 +475,7 @@ const runHub = (): void => {
   const hostCheckTimer = setInterval(() => {
     if (shuttingDown) return;
     for (const state of tracked.values()) {
-      if (state.entry.hostPid > 0 && !alive(state.entry.hostPid)) {
+      if (state.entry.retryAt === undefined && state.entry.hostPid > 0 && !alive(state.entry.hostPid)) {
         reconcile(false);
         return;
       }

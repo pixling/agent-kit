@@ -132,7 +132,7 @@ What each host has to show:
 - The proxy keeps a log at `~/.cache/pixling-proxy/proxy.log`, with what happened but
   never what was said. `PIXLING_PROXY_DEBUG=<path>` moves it and `PIXLING_PROXY_DEBUG=0`
   turns it off. A session's memory is in the same folder, and goes after 30 days unused.
-- Started Pixling after the session? It connects at the session's next activity.
+- Started Pixling after the session? It connects at your next prompt.
 - `ensure refused rejected clientBindingLimit` in the log: Pixling remembers at most
   4096 session bindings and makes room by forgetting the oldest whose resident is off
   the desk. This means all 4096 residents are on the desk: put some away.

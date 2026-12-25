@@ -82,7 +82,8 @@ const register = Effect.fn('hook.register')(function* (begins: boolean) {
       const running =
         !!current &&
         !ended &&
-        !current.retryStow &&
+        current.retryAt === undefined &&
+        !current.binding &&
         current.receive === config.receive &&
         current.hostPid === (hostPid ?? 0) &&
         (!hostPid || isHostAlive(hostPid, current.hostStartedAt));
@@ -447,11 +448,15 @@ const sessionEnd = Effect.fn('hook.sessionEnd')(function* (input: HookInput, una
       if (host.onSessionEnd) yield* host.onSessionEnd;
       yield* locks.stopHolder('waiter');
       // Leave the watch in place while SessionEnd runs. The hub gets one bounded
-      // attempt if the hook fails or the host cuts it short.
-      const done =
-        !config.stowOnExit ||
-        (yield* restResident().pipe(Effect.timeoutOption('1 second'), Effect.map(Option.getOrElse(() => false))));
-      yield* daemons.stop(RECEIVER, undefined, !done);
+      // attempt if the hook fails or the host cuts it short, or if the start was cut
+      // short and its resident may still come.
+      const rest = config.stowOnExit
+        ? yield* restResident().pipe(
+            Effect.timeoutOption('1 second'),
+            Effect.map(Option.getOrElse(() => 'failed' as const)),
+          )
+        : undefined;
+      yield* daemons.stop(RECEIVER, undefined, rest);
     }),
   );
   return NOTHING;

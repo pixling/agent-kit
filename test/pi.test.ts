@@ -281,7 +281,7 @@ process.stdout.write = (line) => {
       process.env.PIXLING_CLI = cli;
     }
     if (reason === 'quit') {
-      await until(() => entry(id)?.retryStow === true);
+      await until(() => entry(id)?.retryAt !== undefined);
       assert.equal(entry(id)?.receive, false);
     } else {
       await emit('session_start', { reason: 'reload' }, c);
