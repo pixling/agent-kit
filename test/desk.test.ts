@@ -1,6 +1,6 @@
 // The Desk against the CLI: one that cannot be started must say why in the log line,
 // `resident describe` is read into the resident's traits, and unary calls run over one
-// persistent `pixling rpc` worker with clean fallback to `call` and legacy subcommands.
+// persistent `pixling rpc` worker.
 import { assert, it } from '@effect/vitest';
 import { Effect, Layer } from 'effect';
 import { NodeServices } from '@effect/platform-node';
@@ -143,10 +143,6 @@ it.live('reuses one pixling rpc worker across calls and keeps message text out o
         yield* desk.sequence({ to: 'client:test/k1', steps: [{ kind: 'action', action: 'poke' }] });
         const records = readRpcLog(rpcLog);
         assert.strictEqual(records.length, 3);
-        assert.deepStrictEqual(
-          records.map((r) => r.mode),
-          ['rpc', 'rpc', 'rpc'],
-        );
         // All three calls ran on the same persistent worker process.
         assert.strictEqual(new Set(records.map((r) => r.pid)).size, 1);
         // Payloads traveled over stdin JSON, never in argv.
@@ -168,51 +164,21 @@ it.live('stows a resident through resident.stow over rpc', () =>
         yield* desk.stow('client:test/k1');
         const records = readRpcLog(rpcLog);
         assert.strictEqual(records.length, 1);
-        assert.strictEqual(records[0].mode, 'rpc');
         assert.strictEqual(records[0].req.op, 'resident.stow');
         assert.deepStrictEqual(records[0].req.args, { to: 'client:test/k1' });
       }),
   ),
 );
 
-it.live('falls back from rpc to pixling call stdin, then to legacy subcommands on older CLIs', () =>
-  Effect.gen(function* () {
-    // rpc unsupported (exit 64) -> uses `pixling call <op> -`
-    yield* withFakeDesk(
-      {
-        rpc: { exit: 64 },
-        'message send': { exit: 0, result: { receipts: [{ outcome: 'spoke' }] } },
-      },
-      (rpcLog) =>
-        Effect.gen(function* () {
-          const desk = yield* Desk;
-          const sent = yield* desk.send({ to: 'client:t/k', author: 'Bot', text: '- fallback via call' });
-          assert.deepStrictEqual(sent.outcomes, ['spoke']);
-          const records = readRpcLog(rpcLog);
-          assert.strictEqual(records.length, 1);
-          assert.strictEqual(records[0].mode, 'call');
-          assert.deepStrictEqual(records[0].argv, ['call', 'message.send', '-']);
-          assert.strictEqual(records[0].args.text, '- fallback via call');
-        }),
-    );
-
-    // both rpc and call unsupported (exit 64) -> falls back to legacy subcommand flags
-    yield* withFakeDesk(
-      {
-        rpc: { exit: 64 },
-        call: { exit: 64 },
-        'message send': { exit: 0, result: { receipts: [{ outcome: 'spoke' }] } },
-      },
-      (rpcLog) =>
-        Effect.gen(function* () {
-          const desk = yield* Desk;
-          const sent = yield* desk.send({ to: 'client:t/k', author: 'Bot', text: '- fallback via legacy' });
-          assert.deepStrictEqual(sent.outcomes, ['spoke']);
-          const records = readRpcLog(rpcLog);
-          assert.strictEqual(records.length, 1);
-          assert.strictEqual(records[0].mode, 'legacy');
-          assert.strictEqual(records[0].op, 'message send');
-        }),
-    );
-  }),
+it.live('a CLI without rpc fails the call, and the log says to update Pixling', () =>
+  withFakeDesk({ rpc: { exit: 64 } }, () =>
+    Effect.gen(function* () {
+      const desk = yield* Desk;
+      const error = yield* desk.send({ to: 'client:t/k', author: 'Bot', text: '- hello' }).pipe(Effect.flip);
+      assert.strictEqual(error.reason, 'unsupported');
+      assert.strictEqual(error.summary, `unsupported (this pixling has no rpc: update Pixling) cli=${FAKE}`);
+      // Nothing else was tried.
+      assert.deepStrictEqual(readRpcLog(process.env.FAKE_LOG!), []);
+    }),
+  ),
 );

@@ -51,7 +51,8 @@ import {
 import { CurrentSession, Expression, SessionStore } from '../src/core/services.ts';
 import { EmoteExpression } from '../src/extensions/emote/index.ts';
 import { SessionLocks } from '../src/runtimes/SessionFiles.ts';
-import { DEFAULT_SPEAK, Desk, DeskError, type SpeakHook } from '../src/pixling/Desk.ts';
+import { DeskError } from '../src/pixling/DeskError.ts';
+import { DEFAULT_SPEAK, Desk, type SpeakHook } from '../src/pixling/Desk.ts';
 
 describe('emote settings', () => {
   it('needs a key, from the settings or the environment', () => {

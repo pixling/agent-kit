@@ -25,7 +25,8 @@ import {
 import type { Activity, ShowPolicy } from '../src/core/Activity.ts';
 import type { Relayed } from '../src/core/text.ts';
 import { DEFAULTS } from '../src/core/config.ts';
-import { Desk, DeskError, GONE, type InboxEntry, type Question, type ResidentState } from '../src/pixling/Desk.ts';
+import { DeskError } from '../src/pixling/DeskError.ts';
+import { Desk, GONE, type InboxEntry, type Question, type ResidentState } from '../src/pixling/Desk.ts';
 
 interface Scenario {
   readonly show?: Partial<ShowPolicy>;

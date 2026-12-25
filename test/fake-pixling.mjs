@@ -4,10 +4,10 @@
 // where a response is {"exit": n, "result": {...}} or {"exit": n, "error": {...}}.
 // Arrays are consumed in order; the last element repeats.
 //
-// Supports `rpc` (NDJSON on stdin/stdout), `call <op> -` (JSON on stdin), and the
-// legacy subcommands. Every unary call is also logged to $FAKE_LOG in the canonical
-// subcommand argv form so host tests stay transport-agnostic; when $FAKE_RPC_LOG is
-// set, the raw transport, pid, argv and JSON payload are recorded there as well.
+// Supports `rpc` (NDJSON on stdin/stdout) and what holds the inbox open: `inbox wait`
+// and `inbox receive`. A request over rpc is logged to $FAKE_LOG in the argv form the
+// CLI's own subcommand would take, which is what tests read; when $FAKE_RPC_LOG is set,
+// the worker's pid and argv and the request itself are recorded there as well.
 import fs from 'node:fs';
 
 const raw = process.argv.slice(2).filter((a) => a !== '--json');
@@ -200,7 +200,7 @@ if (args[0] === 'rpc') {
       if (line) {
         const req = JSON.parse(line);
         const scenarioKey = OP_TO_SCENARIO[req.op];
-        logRpc({ mode: 'rpc', argv: process.argv.slice(2), req });
+        logRpc({ argv: process.argv.slice(2), req });
         if (!scenarioKey) {
           process.stdout.write(
             JSON.stringify({
@@ -224,36 +224,6 @@ if (args[0] === 'rpc') {
     }
   });
   process.stdin.on('end', () => process.exit(0));
-} else if (args[0] === 'call') {
-  const callScenario = readScenario()['call'];
-  if (callScenario && typeof callScenario.exit === 'number' && callScenario.exit !== 0) {
-    process.stderr.write("Error: Unknown command 'call'\n");
-    process.exit(callScenario.exit);
-  }
-  const op = args[1];
-  const scenarioKey = OP_TO_SCENARIO[op];
-  const inputArg = args[2];
-  const rawInput = inputArg === '-' || inputArg === undefined ? fs.readFileSync(0, 'utf8') : inputArg;
-  const parsedArgs = rawInput.trim() ? JSON.parse(rawInput) : {};
-  logRpc({ mode: 'call', argv: process.argv.slice(2), op, args: parsedArgs });
-  if (!scenarioKey) {
-    process.stdout.write(
-      JSON.stringify({
-        ok: false,
-        operation: op,
-        error: { code: 'invalidArguments', problem: `unknown operation ${op}` },
-      }) + '\n',
-    );
-    process.exit(64);
-  }
-  fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(canonicalArgv(op, parsedArgs)) + '\n');
-  const key = typeof parsedArgs?.key === 'string' ? parsedArgs.key : null;
-  const r = nextResponse(scenarioKey, key);
-  const doc = r.error
-    ? { ok: false, operation: op, error: r.error }
-    : { ok: true, operation: op, result: r.result ?? {} };
-  process.stdout.write(JSON.stringify(doc) + '\n');
-  process.exit(r.exit ?? (r.error ? 5 : 0));
 } else {
   const isReceiveMultiplex = args[0] === 'inbox' && args[1] === 'receive' && args.includes('--multiplex');
   const isWaitMultiplex = args[0] === 'inbox' && args[1] === 'wait' && args.includes('--multiplex');
@@ -267,29 +237,9 @@ if (args[0] === 'rpc') {
           : args,
     ) + '\n',
   );
-  // What Desk calls. Anything else would fail on the real CLI too.
-  const KNOWN = [
-    'resident ensure',
-    'resident stow',
-    'resident describe',
-    'resident emote',
-    'resident status',
-    'message send',
-    'question ask',
-    'question result',
-    'question cancel',
-    'inbox watch',
-    'inbox wait',
-    'inbox read',
-    'inbox receive',
-    'sequence start',
-    'sequence list',
-    'zukan',
-  ];
-  const op = args[0] === 'zukan' ? 'zukan' : args.slice(0, 2).join(' ');
-  logRpc({ mode: 'legacy', argv: process.argv.slice(2), op });
-  if (!KNOWN.includes(op)) {
-    process.stderr.write(`Error: Unknown command '${op}'\n`);
+  const op = args.slice(0, 2).join(' ');
+  if (op !== 'inbox wait' && op !== 'inbox receive') {
+    process.stderr.write(`Error: the proxy does not run '${op}'\n`);
     process.exit(64);
   }
   if (op === 'inbox receive' && args.includes('--multiplex')) {
