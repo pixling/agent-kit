@@ -57,6 +57,9 @@ const watchedPid = Effect.gen(function* () {
   const host = yield* HookHost;
   return (yield* host.appPid ?? Effect.succeed(null)) ?? (yield* host.pid);
 });
+const appThread = Effect.gen(function* () {
+  return yield* (yield* HookHost).appThread ?? Effect.succeed(null);
+});
 
 // The session went on in another process: what is left of the old one must not take it back.
 const heldByAnother = (entry: HubEntry | undefined, hostPid: number | null): boolean =>
@@ -88,7 +91,12 @@ const register = Effect.fn('hook.register')(function* (begins: boolean) {
         current.hostPid === (hostPid ?? 0) &&
         (!hostPid || isHostAlive(hostPid, current.hostStartedAt));
       if (running) return { added: null };
-      yield* daemons.start(RECEIVER, { hostPid, watchOnly: 'binding', registerOnly: true });
+      yield* daemons.start(RECEIVER, {
+        hostPid,
+        appThread: yield* appThread,
+        watchOnly: 'binding',
+        registerOnly: true,
+      });
       return { added: currentReceiver(session)?.registeredAt ?? null };
     }),
   );
@@ -123,7 +131,7 @@ const listen = Effect.fn('hook.listen')(function* (input: HookInput, begins = fa
     Effect.gen(function* () {
       if (yield* store.isEnded) return;
       if (!begins && heldByAnother(currentReceiver(session), hostPid)) return;
-      yield* daemons.start(RECEIVER, { hostPid });
+      yield* daemons.start(RECEIVER, { hostPid, appThread: yield* appThread });
       if (host.onSessionStart) yield* host.onSessionStart({ sessionId: input.sessionId, hostPid });
       return true;
     }),

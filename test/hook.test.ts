@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { assetOrder, randomPick } from '../src/core/Conversation.ts';
 import { entryId } from '../src/runtimes/ReceiverHub.ts';
@@ -14,6 +15,9 @@ import { M1, M2 } from './contract/ids.ts';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = path.join(root, 'plugins/pixling-proxy/scripts/hook.mjs');
 const FAKE = path.join(root, 'test/fake-pixling.mjs');
+
+// The hub reads T3 Code's records in the home folder: never the ones of whoever runs this.
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-home-'));
 
 const ENSURED = { exit: 0, result: { state: 'onDesk', resident: {} } };
 
@@ -2099,6 +2103,137 @@ test('a T3 Code conversation taken over from an earlier version only rests, thou
     t3.kill('SIGKILL');
     old?.kill('SIGKILL');
     process.kill(claude, 'SIGKILL');
+  }
+}, 30_000);
+
+// T3 Code's records of its conversations, as far as the proxy reads them.
+const t3Records = (home: string) => {
+  const dir = path.join(home, '.t3', 'userdata');
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path.join(dir, 'statev2.sqlite'));
+  db.exec(`PRAGMA journal_mode = WAL;
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY, archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL)`);
+  return {
+    set: (thread: string, settledOverride: string | null, archivedAt: string | null = null) =>
+      db
+        .prepare('INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, ?)')
+        .run(thread, archivedAt, JSON.stringify({ settledOverride })),
+    breakShape: () => db.exec('ALTER TABLE orchestration_v2_projection_threads RENAME TO elsewhere'),
+    close: () => db.close(),
+  };
+};
+
+test('a settled T3 Code conversation rests while T3 Code runs on, and its next prompt brings it back', async () => {
+  const { beside, entry, base, env } = resting('settled');
+  const home = env.XDG_CACHE_HOME;
+  const log = path.join(home, 'calls.jsonl');
+  fs.writeFileSync(log, '');
+  const thread = '6bbbd17d-e517-4094-8666-ee438bb83f57';
+  const records = t3Records(home);
+  records.set(thread, null);
+  const claude = spawn(
+    process.execPath,
+    ['-e', 'setInterval(() => {}, 1000)', '--', '--permission-prompt-tool=stdio'],
+    { stdio: 'ignore' },
+  );
+  const as = {
+    HOME: home,
+    CLAUDE_PID: String(claude.pid),
+    CLAUDE_CODE_ENTRYPOINT: 't3-code',
+    CLAUDE_CODE_SESSION_ATTENDED: '0',
+    T3CODE_THREAD_ID: thread,
+  };
+  const rests = () => fs.readFileSync(log, 'utf8').split('"--rest"').length - 1;
+  // The hub looks again when a registration changes, and every 15 seconds.
+  const nudge = () => fs.writeFileSync(path.join(base, '.receiver-hub-2', 'entries', 'nudge'), '');
+  const settledFor = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    await beside('session-start', { source: 'startup' }, {}, log, as);
+    assert.equal(entry().appThread, thread);
+    records.set('another', 'settled');
+    nudge();
+    await settledFor(500);
+    assert.equal(rests(), 0, 'only its own conversation counts');
+
+    records.set(thread, 'settled');
+    nudge();
+    await eventually('it rests', () => rests() === 1 && entry() === null);
+    await beside('stop', { last_assistant_message: 'Late.' }, {}, log, as);
+    assert.equal(entry(), null, 'a late hook leaves it at rest');
+
+    // T3 Code reopens the conversation before the turn starts.
+    records.set(thread, null);
+    await beside('prompt', {}, {}, log, as);
+    assert.equal(entry().appThread, thread);
+    nudge();
+    await settledFor(500);
+    assert.equal(rests(), 1, 'reopened, it stays');
+
+    records.set(thread, null, '2026-12-26T00:00:00.000Z');
+    nudge();
+    await eventually('an archived one rests too', () => rests() === 2 && entry() === null);
+
+    records.set(thread, 'settled');
+    records.breakShape();
+    await beside('prompt', {}, {}, log, as);
+    nudge();
+    await settledFor(500);
+    assert.equal(rests(), 2, 'records it cannot read change nothing');
+    assert.ok(entry());
+    assert.match(fs.readFileSync(path.join(base, 'proxy.log'), 'utf8'), /T3 Code's records cannot be read/);
+  } finally {
+    records.close();
+    claude.kill('SIGKILL');
+    const hub = path.join(base, '.desk');
+    for (const name of fs.existsSync(hub) ? fs.readdirSync(hub) : []) {
+      if (!name.startsWith('receiver-hub-2')) continue;
+      const pid = Number.parseInt(fs.readFileSync(path.join(hub, name), 'utf8'), 10);
+      if (pid > 1) process.kill(pid, 'SIGTERM');
+    }
+  }
+}, 40_000);
+
+test('a conversation reopened just before its resident would rest keeps it', async () => {
+  const { beside, entry, base, env } = resting('reopened');
+  const home = env.XDG_CACHE_HOME;
+  const log = path.join(home, 'calls.jsonl');
+  fs.writeFileSync(log, '');
+  const thread = '6bbbd17d-e517-4094-8666-ee438bb83f57';
+  const records = t3Records(home);
+  records.set(thread, null);
+  const claude = spawn(
+    process.execPath,
+    ['-e', 'setInterval(() => {}, 1000)', '--', '--permission-prompt-tool=stdio'],
+    { stdio: 'ignore' },
+  );
+  const as = {
+    HOME: home,
+    CLAUDE_PID: String(claude.pid),
+    CLAUDE_CODE_ENTRYPOINT: 't3-code',
+    CLAUDE_CODE_SESSION_ATTENDED: '0',
+    T3CODE_THREAD_ID: thread,
+  };
+  const lock = path.join(base, '.desk', `owner-${entryId('claude-code', sid)}.lock`);
+  try {
+    await beside('session-start', { source: 'startup' }, {}, log, as);
+    // A hook of the session holds the lock while the hub sees the conversation settled.
+    fs.writeFileSync(lock, String(process.pid));
+    records.set(thread, 'settled');
+    fs.writeFileSync(path.join(base, '.receiver-hub-2', 'entries', 'nudge'), '');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    records.set(thread, null);
+    fs.rmSync(lock);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    assert.ok(!fs.readFileSync(log, 'utf8').includes('"--rest"'));
+    assert.ok(entry());
+  } finally {
+    records.close();
+    claude.kill('SIGKILL');
+    process.kill(
+      Number.parseInt(fs.readFileSync(path.join(base, '.desk', 'receiver-hub-2.lock'), 'utf8'), 10),
+      'SIGTERM',
+    );
   }
 }, 30_000);
 

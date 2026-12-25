@@ -30,6 +30,8 @@ export interface HubEntry {
   readonly receive?: boolean | undefined;
   readonly stowOnExit?: boolean | undefined;
   readonly ownerId?: string | undefined;
+  // The id the host's app has for the conversation (HookHost's `appThread`).
+  readonly appThread?: string | undefined;
   // Registered before the resident was asked for, and nothing has answered since.
   readonly binding?: boolean | undefined;
   // The session is over, and its resident is still to rest: one try, at this time.
@@ -113,6 +115,7 @@ export const readHubEntries = (hubDir: string = RECEIVER_HUB_DIR, only?: string)
           receive: raw.receive !== false,
           stowOnExit: raw.stowOnExit === true,
           ownerId: typeof raw.ownerId === 'string' ? raw.ownerId : undefined,
+          appThread: typeof raw.appThread === 'string' ? raw.appThread : undefined,
           binding: raw.binding === true,
           retryAt: typeof raw.retryAt === 'number' && Number.isFinite(raw.retryAt) ? raw.retryAt : undefined,
           ...(extra && extra.length ? { extra } : {}),

@@ -42,6 +42,9 @@ export class HookHost extends Context.Service<
     // The app that keeps the conversation, for hosts it restarts in the middle of one: the
     // resident stays until this app is gone, not until the host is. Null: the host itself.
     readonly appPid?: Effect.Effect<number | null> | undefined;
+    // That app's own id for the conversation: the receiver hub asks the app's records
+    // whether the user is done with it, as the app may never say so.
+    readonly appThread?: Effect.Effect<string | null> | undefined;
     // A one-shot run: nobody is there to type.
     readonly unattended: Effect.Effect<boolean>;
     // The host waits for every hook: slow work goes to a detached process.

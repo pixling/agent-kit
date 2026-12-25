@@ -14,6 +14,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Clock, Effect, Layer, ManagedRuntime, Option } from 'effect';
+import { finishedThreads } from '../adapters/claude-code/t3.ts';
 import { restResident } from '../core/Conversation.ts';
 import { ProxyConfig } from '../core/services.ts';
 import { cliPath } from '../pixling/cli.ts';
@@ -56,6 +57,13 @@ const HOLD_ENDS: Record<number, HoldEnd> = { 0: 'closed', 64: 'invalid', 5: 'not
 const hostCheckIntervalMs = (): number => {
   const raw = Number(process.env.PIXLING_PROXY_HOST_CHECK_MS);
   return Number.isFinite(raw) && raw > 0 ? Math.max(20, raw) : HOST_CHECK_MS;
+};
+
+// The user is done with these conversations in the app that keeps them, which runs on.
+const finishedInApp = (entries: ReadonlyArray<HubEntry>): ((entry: HubEntry) => boolean) => {
+  const threads = entries.flatMap(({ appThread, stowOnExit }) => (appThread && stowOnExit ? [appThread] : []));
+  const finished = finishedThreads(threads);
+  return ({ appThread, stowOnExit }) => !!stowOnExit && !!appThread && finished.has(appThread);
 };
 
 const runHub = (): void => {
@@ -113,7 +121,7 @@ const runHub = (): void => {
     return stowRuntime;
   };
 
-  const stowEntry = (entry: HubEntry) => {
+  const stowEntry = (entry: HubEntry, why: 'hostExited' | 'finished') => {
     const id = pairKey(entry.namespace, entry.key);
     if (stowing.has(id) || shuttingDown) return;
     stowing.add(id);
@@ -126,6 +134,9 @@ const runHub = (): void => {
         // Registered again since: the session went on, and keeps its resident.
         const current = currentReceiver(entry);
         if (current?.hostPid !== entry.hostPid || current.registeredAt !== entry.registeredAt) return;
+        // A prompt may have reopened the conversation since, and a session that runs does
+        // not register anew.
+        if (why === 'finished' && !finishedInApp([current])(current)) return;
         yield* removeHubEntry(entry.namespace, entry.key);
         const rest = yield* restResident().pipe(Effect.timeoutOption(STOW_TIMEOUT));
         // The host was gone before its resident came. Any other try was the last.
@@ -379,7 +390,8 @@ const runHub = (): void => {
     if (checkReuse) lastPidReuseCheckAt = now;
     const checkAlive = makeHostAliveCheck(diskEntries, checkReuse);
     const desired = new Map<string, HubEntry>();
-    const toStow: HubEntry[] = [];
+    const isFinished = finishedInApp(diskEntries);
+    const toStow: Parameters<typeof stowEntry>[] = [];
     let nextRetryAt = Infinity;
     for (const entry of diskEntries) {
       const expired = entryExpiredReason(entry, now, checkAlive);
@@ -389,7 +401,9 @@ const runHub = (): void => {
         desired.set(id, { ...entry, receive: false });
         nextRetryAt = Math.min(nextRetryAt, entry.retryAt);
       } else if (entry.stowOnExit && (entry.retryAt !== undefined || expired === 'hostExited')) {
-        toStow.push(entry);
+        toStow.push([entry, 'hostExited']);
+      } else if (isFinished(entry)) {
+        toStow.push([entry, 'finished']);
       } else if (expired === 'idle' && entry.stowOnExit && entry.hostPid > 0) {
         // Leave the registration intact so a later turn can wake it.
         desired.set(id, { ...entry, receive: false });
@@ -426,7 +440,7 @@ const runHub = (): void => {
 
     clearTimer(lateTimer);
     lateTimer = nextRetryAt < Infinity ? setTimeout(() => reconcile(), nextRetryAt - now) : null;
-    for (const entry of toStow) stowEntry(entry);
+    for (const stow of toStow) stowEntry(...stow);
     maybeScheduleEmptyExit();
   };
 

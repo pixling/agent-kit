@@ -60,7 +60,7 @@ variables):
 | `show` | see below | What shows on the resident, and how often |
 | `permissionWaitMs` | `60000` | How long a permission question waits on the resident before the host asks as usual. `0` turns it off. Hooks are cut at about 85 seconds, so more than that does not help on Claude Code and Codex |
 | `receive` | `true` | Let you type to the resident and relay it to the agent |
-| `stowOnExit` | `true` | Take the session's resident off the desk when the session ends or its host process exits or is force-killed. It comes back when you resume the session. Idle timeouts, compaction, `pi /reload`, and `unattended` runs leave it on the desk. In T3 Code it stays until T3 Code quits. Environment: `PIXLING_PROXY_STOW_ON_EXIT=0` |
+| `stowOnExit` | `true` | Take the session's resident off the desk when the session ends or its host process exits or is force-killed. It comes back when you resume the session. Idle timeouts, compaction, `pi /reload`, and `unattended` runs leave it on the desk. In T3 Code it stays until you settle the conversation or T3 Code quits. Environment: `PIXLING_PROXY_STOW_ON_EXIT=0` |
 | `unattended` | `false` | Also bind a resident in non-interactive runs (`claude -p`, SDK workers, `codex exec`, `pi -p`, `agy -p`). Off, so workers started by an agent do not fill the desk. Environment: `PIXLING_PROXY_UNATTENDED=1` |
 | `language` | from `LC_ALL`, `LC_MESSAGES` or `LANG` | `en`, `ja`, `zh-Hant` or `ko`, for the permission question |
 | `turnEndWaitMs` | `0` (Antigravity: 59 min) | Codex and Antigravity: hold each turn open this long for your answer on the resident (`0` turns waiting off). Limits: 600 s on Codex (`Stop`), 59 min under the 3600 s hook timeout on Antigravity (`PostInvocation`) |

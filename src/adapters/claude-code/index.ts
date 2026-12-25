@@ -81,6 +81,7 @@ export const ClaudeCode = Layer.succeed(HookHost)(
     pid: Effect.sync(claudePid),
     // T3 Code ends and resumes `claude` between turns of one conversation.
     appPid: Effect.sync(t3CodePid),
+    appThread: Effect.sync(() => (t3CodePid() === null ? null : (process.env.T3CODE_THREAD_ID ?? null))),
     unattended: Effect.sync(
       () =>
         (process.env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk') ||

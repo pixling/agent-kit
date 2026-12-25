@@ -49,6 +49,7 @@ export class Daemons extends Context.Service<
         // a plugin living in the host process keeps them as plain children.
         readonly detached?: boolean;
         readonly ownerId?: string;
+        readonly appThread?: string | null;
         readonly watchOnly?: 'binding' | 'idle';
         // Only registers with the hub, for one that runs already: starting it is left to
         // a later `start`, once there is a resident to listen for.
@@ -90,7 +91,7 @@ const DaemonsOnly = Layer.effect(Daemons)(
     return Daemons.of({
       start: Effect.fn('Daemons.start')(function* (
         daemon,
-        { hostPid, detached = true, extra = [], ownerId, watchOnly, registerOnly = false },
+        { hostPid, detached = true, extra = [], ownerId, appThread, watchOnly, registerOnly = false },
       ) {
         const isReceiverHub = daemon.hub?.dir === RECEIVER_HUB_DIR;
         const watchForStow = isReceiverHub && config.stowOnExit && (hostPid ?? 0) > 0;
@@ -109,6 +110,7 @@ const DaemonsOnly = Layer.effect(Daemons)(
               registeredAt: Date.now(),
               receive: config.receive && !watchOnly,
               ownerId,
+              ...(appThread ? { appThread } : {}),
               stowOnExit: isReceiverHub ? config.stowOnExit : false,
               ...(watchOnly === 'binding' ? { binding: true } : {}),
               ...(extra.length ? { extra } : {}),

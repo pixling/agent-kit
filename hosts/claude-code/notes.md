@@ -32,8 +32,9 @@ tilting its head at a question, turn reactions on in the settings
   `claude --resume` on that same session id. Only a resident you put away yourself
   stays away. Set `stowOnExit: false` to keep finished sessions' residents on the desk.
 - In T3 Code, each conversation you open gets a resident. T3 Code restarts
-  Claude Code between turns, so the resident stays until T3 Code quits, you
-  `/clear`, or you put it away yourself. Work an agent hands to another thread
+  Claude Code between turns, so the resident stays until you settle, archive or
+  delete the conversation, T3 Code quits, you `/clear`, or you put it away yourself.
+  It leaves within about 15 seconds of settling, and comes back with your next message there. Work an agent hands to another thread
   gets none. After you quit and reopen T3 Code, a conversation from before gets its
   resident back when it goes on.
 - `claude -p` and SDK runs get no resident, so workers an agent starts do not
