@@ -1,4 +1,4 @@
-// Fails any test during which the fake CLI refused a request by the app's schemas. The
+// Fails any test during which the fake CLI refused a request (validate.mjs). The
 // proxy swallows a refusal, so without this only a log line would say so. Loaded before
 // every test file (vite.config.ts): the fake writes to $FAKE_CONTRACT_LOG, which every
 // process a test starts inherits, and does not run without it.

@@ -2,7 +2,7 @@
 import type { Language } from './config.ts';
 
 // What of the proxy stops working when the desk refuses what it asks.
-export type Feature = 'binding' | 'reactions' | 'permission' | 'inbox' | 'stowing';
+export type Feature = 'reactions' | 'permission' | 'inbox' | 'stowing';
 
 interface Strings {
   permissionQuestion: (tool: string) => string;
@@ -30,7 +30,6 @@ const STRINGS: Record<Language, Strings> = {
     mismatch: (feature) =>
       `pixling-proxy and Pixling are at versions that do not match, so ${
         {
-          binding: 'giving a session its resident',
           reactions: 'how the resident reacts',
           permission: 'permission questions on the resident',
           inbox: 'writing to the agent through the resident',
@@ -51,7 +50,6 @@ const STRINGS: Record<Language, Strings> = {
     mismatch: (feature) =>
       `pixling-proxy と Pixling のバージョンが合っていないため、${
         {
-          binding: 'セッションに住人を出すこと',
           reactions: '住人のリアクション',
           permission: '住人の上での許可の確認',
           inbox: '住人からエージェントへメッセージを送ること',
@@ -71,7 +69,6 @@ const STRINGS: Record<Language, Strings> = {
     mismatch: (feature) =>
       `pixling-proxy 和 Pixling 的版本不相符，${
         {
-          binding: '為工作階段叫出居民',
           reactions: '居民的反應',
           permission: '居民上的權限確認',
           inbox: '透過居民傳訊息給代理',
@@ -92,7 +89,6 @@ const STRINGS: Record<Language, Strings> = {
     mismatch: (feature) =>
       `pixling-proxy와 Pixling의 버전이 서로 맞지 않아서 ${
         {
-          binding: '세션에 주민을 불러오는 기능',
           reactions: '주민의 반응',
           permission: '주민에게서 권한을 확인하는 기능',
           inbox: '주민을 통해 에이전트에게 메시지를 보내는 기능',

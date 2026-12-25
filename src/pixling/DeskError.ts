@@ -3,6 +3,7 @@ import { Schema } from 'effect';
 import { cliPath } from './cli.ts';
 
 const MAX_LOGGED_WORDS = 300;
+const CARRIES_WORDS = new Set(['message.send', 'question.ask']);
 
 // Why a call failed. `refused`: the CLI answered with an error of its own (`code`),
 // `unsupported`: the CLI has no `rpc`, so it is older than this proxy can use; and the
@@ -25,12 +26,14 @@ export class DeskError extends Schema.TaggedError<DeskError>()('DeskError', {
     return this.reason === 'refused' && this.code === 'invalidArguments';
   }
 
-  // For the log, of a mismatch only: the desk then names an argument and the rule it
-  // breaks (`steps[0].turn: must be a number`), and quotes no value a message could be in.
-  // The words of any other refusal are not held to that, so they are not logged.
+  // For the log, of a mismatch only: which argument, and what the desk says is wrong with
+  // it (`steps[0].turn: must be a number`). Today's app states the rule there without the
+  // value, but nothing promises that, so where the arguments hold what the user or the
+  // agent wrote, only the argument's name is logged.
   get mismatchWords(): string {
     if (!this.mismatch) return '';
-    const words = [this.field, this.problem].filter(Boolean).join(': ');
+    const problem = CARRIES_WORDS.has(this.operation) ? undefined : this.problem;
+    const words = [this.field, problem].filter(Boolean).join(': ');
     return words.replace(/\s+/g, ' ').slice(0, MAX_LOGGED_WORDS);
   }
 

@@ -118,8 +118,20 @@ it.live('a refused message is only logged', () =>
     script({ 'message send': REFUSED });
     yield* session('one', (desk) => desk.send({ to: 'client:test/one', author: 'Bot', text: 'my secret' }));
     assert.deepStrictEqual(said(), [['client:test/one', 'my secret']]);
-    assert.match(read('proxy.log'), /desk message.send refused invalidArguments schemaVersion/);
+    assert.match(read('proxy.log'), /desk message.send refused invalidArguments schemaVersion$/m);
     assert.notInclude(read('proxy.log'), 'secret');
+  }),
+);
+
+it.live('a session refused its resident is only logged: there is none to say it', () =>
+  Effect.gen(function* () {
+    script({ 'resident ensure': REFUSED, 'message send': SPOKE });
+    yield* session('one', (desk) => desk.ensure({ namespace: 'test', key: 'one' }));
+    assert.deepStrictEqual(said(), []);
+    assert.match(
+      read('proxy.log'),
+      /desk resident.ensure refused invalidArguments schemaVersion: schemaVersion must be 3$/m,
+    );
   }),
 );
 
@@ -149,7 +161,7 @@ it.live('a desk slow to take the notice holds up neither the call nor the exit',
 
 it('says it in every language, for every feature', () => {
   for (const language of ['en', 'ja', 'zh-Hant', 'ko']) {
-    const features: Feature[] = ['binding', 'reactions', 'permission', 'inbox', 'stowing'];
+    const features: Feature[] = ['reactions', 'permission', 'inbox', 'stowing'];
     const texts = features.map((feature) => strings(language).mismatch(feature));
     assert.strictEqual(new Set(texts).size, features.length);
     for (const text of texts) {

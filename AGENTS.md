@@ -16,7 +16,8 @@ guide doesn't cover, search through the source code in `node_modules/effect/src`
   `plugins/*/scripts/`. A running host may load them from this working tree.
 - A change to anything shipped needs `npm run bump`.
 - Tests use `test/fake-pixling.mjs`. Do not call the real `pixling` from a test: it
-  acts on the user's desk. The fake refuses what the app's own schemas would, and the
-  test fails: `test/contract/operations.json` is their snapshot (`npm run contract`).
+  acts on the user's desk. The fake refuses what the app's input schemas do not allow
+  (`test/contract/operations.json`, a snapshot: `npm run contract`) and what breaks a few
+  text limits, and the test fails. The app has more rules than those.
 - Try a change on a real host with two sessions at once. The fake CLI and a single
   session have both hidden bugs before.

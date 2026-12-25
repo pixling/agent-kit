@@ -23,6 +23,7 @@ import {
 } from '../src/extensions/emote/reactions.ts';
 import { DEFAULT_SPEAK, Desk } from '../src/pixling/Desk.ts';
 import { takeRefused } from './contract/refused.ts';
+import { refusalOf } from './contract/validate.mjs';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-pixling.mjs');
 
@@ -252,3 +253,41 @@ it.live('a request the app would refuse is refused, and noted for the test to fa
     }),
   ),
 );
+
+it('holds the texts of a message and a question to the limits the app states in words', () => {
+  const to = 'client:t/k';
+  const message = { to, text: 'x', author: 'Bot' };
+  const choices = [
+    { id: 'a', label: 'Yes' },
+    { id: 'b', label: 'No' },
+  ];
+  const question = { to, question: 'Ok?', choices, author: 'Bot' };
+  const field = (operation: string, args: object) => refusalOf(operation, args)?.field;
+  // One character to the user, eleven to JavaScript.
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
+  for (const args of [
+    message,
+    { to, text: 'x'.repeat(4_000) },
+    { ...message, author: family.repeat(32) },
+    { ...message, author: 'x'.repeat(32) },
+  ]) {
+    assert.isNull(refusalOf('message.send', args));
+  }
+  assert.isNull(refusalOf('question.ask', { ...question, question: 'x'.repeat(120), detail: 'x'.repeat(4_000) }));
+  for (const author of ['', ' ', 'a\nb', 'x'.repeat(33), family.repeat(33)]) {
+    assert.strictEqual(field('message.send', { ...message, author }), 'author');
+    assert.strictEqual(field('question.ask', { ...question, author }), 'author');
+  }
+  for (const text of ['', ' \n', 'x'.repeat(4_001)]) {
+    assert.strictEqual(field('message.send', { ...message, text }), 'text');
+    assert.strictEqual(field('question.ask', { ...question, detail: text }), 'detail');
+  }
+  for (const text of ['', 'x'.repeat(121)]) {
+    assert.strictEqual(field('question.ask', { ...question, question: text }), 'question');
+  }
+  for (const label of ['', 'x'.repeat(33)]) {
+    const args = { ...question, choices: [choices[0], { id: 'b', label }] };
+    assert.strictEqual(field('question.ask', args), 'choices[1].label');
+    assert.strictEqual(field('question.ask', { ...question, freeText: { id: 'f', label } }), 'freeText.label');
+  }
+});

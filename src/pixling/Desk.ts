@@ -225,6 +225,7 @@ export class Desk extends Context.Service<
     // The ids of every resident in the zukan, in zukan order.
     residents(): Effect.Effect<ReadonlyArray<string>, DeskError>;
     // How each receipt went, for the log, and whether the resident was off the desk.
+    // An empty `author` (a background process knows no name) is left out: the desk refuses it.
     send(message: {
       readonly to: string;
       readonly author: string;
@@ -374,7 +375,7 @@ export class Desk extends Context.Service<
             SEND,
             {
               to,
-              author,
+              ...(author ? { author } : {}),
               text,
               ...(requestID ? { requestID } : {}),
               ...(still ? { action: 'none' } : {}),
@@ -429,7 +430,7 @@ export class Desk extends Context.Service<
             'question.ask',
             {
               to,
-              author,
+              ...(author ? { author } : {}),
               question,
               detail,
               choices: choices.map(({ id, label }) => ({ id, label })),

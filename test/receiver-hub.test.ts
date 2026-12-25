@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { strings } from '../src/core/text.ts';
 import { entryExpiredReason, entryId } from '../src/runtimes/ReceiverHub.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -447,6 +448,68 @@ test('the shared hub watches host exit without holding inbox when receive=false,
       'client:claude-code/idle-1',
       'client:claude-code/watch-only',
     ]);
+  } finally {
+    if (dummyHost.exitCode === null) dummyHost.kill('SIGKILL');
+    if (hub.exitCode === null) hub.kill('SIGTERM');
+  }
+}, 20_000);
+
+test('a stow the app refuses as malformed is said on the resident, by a hub that knows no author', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-refused-'));
+  const cache = path.join(dir, 'cache');
+  const entriesDir = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries');
+  fs.mkdirSync(entriesDir, { recursive: true });
+  const requests = path.join(dir, 'rpc.jsonl');
+  const scenario = path.join(dir, 'scenario.json');
+  fs.writeFileSync(
+    scenario,
+    JSON.stringify({
+      'resident stow': { error: { code: 'invalidArguments', field: 'to', problem: 'must be an object' } },
+      'message send': { result: { receipts: [{ outcome: 'spoke' }] } },
+    }),
+  );
+  const dummyHost = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' });
+  fs.writeFileSync(
+    path.join(entriesDir, `${entryId('claude-code', 'refused-1')}.json`),
+    JSON.stringify({
+      namespace: 'claude-code',
+      key: 'refused-1',
+      hostPid: dummyHost.pid,
+      idleCloseMs: 3600_000,
+      registeredAt: Date.now(),
+      receive: false,
+      stowOnExit: true,
+    }),
+  );
+  const hub = spawn(process.execPath, [hubScript, '--hub'], {
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      PIXLING_CLI: path.join(root, 'test/fake-pixling.mjs'),
+      FAKE_LOG: path.join(dir, 'calls.jsonl'),
+      FAKE_RPC_LOG: requests,
+      FAKE_SCENARIO: scenario,
+      XDG_CACHE_HOME: cache,
+      XDG_CONFIG_HOME: path.join(dir, 'config'),
+      PIXLING_PROXY_HOST_CHECK_MS: '50',
+      PIXLING_PROXY_LANGUAGE: 'en',
+    },
+  });
+  try {
+    const exited = new Promise<number | null>((resolve) => hub.once('exit', (c) => resolve(c)));
+    dummyHost.kill('SIGKILL');
+    assert.equal(await exited, 0);
+    const sent = fs
+      .readFileSync(requests, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).req)
+      .filter((req) => req?.op === 'message.send')
+      .map((req) => req.args);
+    assert.deepEqual(sent, [{ to: 'client:claude-code/refused-1', text: strings('en').mismatch('stowing') }]);
+    const memos = fs.readdirSync(path.join(cache, 'pixling-proxy', '.desk')).filter((name) => name.startsWith('memo-'));
+    assert.equal(memos.length, 1);
+    assert.match(memos[0]!, /^memo-mismatch-.*-resident\.stow\.json$/);
   } finally {
     if (dummyHost.exitCode === null) dummyHost.kill('SIGKILL');
     if (hub.exitCode === null) hub.kill('SIGTERM');

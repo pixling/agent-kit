@@ -26,8 +26,10 @@ English or Japanese are welcome.
   lints, type-checks and validates the manifests (`npm run format` fixes formatting). `npm test` builds, then runs the
   tests against a fake `pixling` CLI, so you do not need Pixling installed.
 - The fake CLI holds every request to the Pixling app's own input schemas, a snapshot of
-  which is in `test/contract/operations.json`, and fails the test that sent one the app
-  would refuse. With Pixling installed, `npm run contract:check` says where the snapshot
+  which is in `test/contract/operations.json`, and to the text limits in
+  `test/contract/validate.mjs`, copied by hand from what the app says in words. A test
+  that sent a request breaking them fails. The app has further rules that neither covers,
+  so a passing test does not prove that it takes the request. With Pixling installed, `npm run contract:check` says where the snapshot
   and the app differ, and `npm run contract` takes it again (both only read
   `pixling schema`). An operation the proxy starts to send is added to the list in
   `scripts/contract.ts`.

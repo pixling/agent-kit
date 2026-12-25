@@ -9,9 +9,9 @@ import { type Feature, strings } from '../core/text.ts';
 import { Mismatched } from '../pixling/Desk.ts';
 import { deskMemory } from './SessionFiles.ts';
 
+// What gives a session its resident (`zukan.list`, `resident.ensure`) is not here: refused,
+// it leaves no resident to say so, and `auto` could put one on the desk. Desk logs it.
 const FEATURES: Readonly<Record<string, Feature>> = {
-  'zukan.list': 'binding',
-  'resident.ensure': 'binding',
   'resident.stow': 'stowing',
   'resident.describe': 'reactions',
   'resident.emote': 'reactions',

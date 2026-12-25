@@ -135,7 +135,9 @@ What each host has to show:
   the desk. This means all 4096 residents are on the desk: put some away.
 - The resident says that pixling-proxy and Pixling do not match (once for each thing that
   may not work), or the log has `refused invalidArguments`: the app and this plugin
-  disagree on what a request looks like. Update both.
+  disagree on what a request looks like. Update both. When what the app refuses is giving
+  the session its resident (`resident.ensure` or `zukan.list`), there is no resident to
+  say so: it is only in the log.
 - `unsupported` in the log: the `pixling` CLI it names is older than this plugin can use.
   Update Pixling, or point `PIXLING_CLI` at the right one.
 - Message text and permission card details travel to the `pixling` CLI over stdin
