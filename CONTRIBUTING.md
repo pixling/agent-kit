@@ -25,6 +25,12 @@ English or Japanese are welcome.
 - There is no CI; run the checks yourself before pushing. `npm run check` formats,
   lints, type-checks and validates the manifests (`npm run format` fixes formatting). `npm test` builds, then runs the
   tests against a fake `pixling` CLI, so you do not need Pixling installed.
+- The fake CLI holds every request to the Pixling app's own input schemas, a snapshot of
+  which is in `test/contract/operations.json`, and fails the test that sent one the app
+  would refuse. With Pixling installed, `npm run contract:check` says where the snapshot
+  and the app differ, and `npm run contract` takes it again (both only read
+  `pixling schema`). An operation the proxy starts to send is added to the list in
+  `scripts/contract.ts`.
 - Use the `id` that the [skills CLI](https://github.com/vercel-labs/skills) uses
   for the host when it has one (`claude-code`, `codex`, `opencode`, …).
 
@@ -52,7 +58,8 @@ src/core/        What happens in a conversation, in no host's terms
   services.ts      what those programs need from the world
   config.ts, text.ts   user settings and wording
 src/pixling/     The anti-corruption layer towards Pixling
-  Desk.ts          the CLI's commands, exit codes and JSON, as a typed service
+  Desk.ts          the CLI's operations, exit codes and JSON, as a typed service
+  RpcWorker.ts     the one `pixling rpc` process its requests go through
 src/extensions/  What a plugin adds on top of the proxy, through a service core offers
   emote/           the resident reacts to each reply, once its settings are on (core's Expression)
   voice/           and says it aloud: the parts of a reply worth hearing, through Fish Audio

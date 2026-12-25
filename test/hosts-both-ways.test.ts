@@ -8,14 +8,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { M1 } from './contract/ids.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Every session finds one message waiting: its reader takes it once, by claim.
 const INBOX = {
   'inbox receive': { exit: 3, error: { code: 'unavailable' } },
-  'inbox wait': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } },
-  'inbox watch': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } },
+  'inbox wait': { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } },
+  'inbox watch': { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } },
   'inbox read': { exit: 0, result: { kind: 'message', sequence: 1, text: 'hello from the user' } },
 };
 

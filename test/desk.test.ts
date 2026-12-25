@@ -8,7 +8,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EMOJI } from '../src/extensions/emote/during.ts';
+import {
+  glowStylesFor,
+  lifted,
+  lit,
+  MOOD_EMOJI,
+  MOODS,
+  NO_TRAITS,
+  ownMotion,
+  variantsFor,
+  weighted,
+  withoutMotion,
+} from '../src/extensions/emote/reactions.ts';
 import { DEFAULT_SPEAK, Desk } from '../src/pixling/Desk.ts';
+import { takeRefused } from './contract/refused.ts';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-pixling.mjs');
 
@@ -147,9 +161,7 @@ it.live('reuses one pixling rpc worker across calls and keeps message text out o
         assert.strictEqual(new Set(records.map((r) => r.pid)).size, 1);
         // Payloads traveled over stdin JSON, never in argv.
         assert.isFalse(records.some((r) => r.argv.join(' ').includes('secret bullet')));
-        // sequence.start sends the wire-required schemaVersion and requestID.
         assert.strictEqual(records[2].req.op, 'sequence.start');
-        assert.strictEqual(records[2].req.args.schemaVersion, 2);
         assert.isString(records[2].req.args.requestID);
       }),
   ),
@@ -179,6 +191,58 @@ it.live('a CLI without rpc fails the call, and the log says to update Pixling', 
       assert.strictEqual(error.summary, `unsupported (this pixling has no rpc: update Pixling) cli=${FAKE}`);
       // Nothing else was tried.
       assert.deepStrictEqual(readRpcLog(process.env.FAKE_LOG!), []);
+    }),
+  ),
+);
+
+it.live('the app takes every built-in reaction, on a resident with clips of its own or none', () =>
+  withFakeDesk({}, () =>
+    Effect.gen(function* () {
+      const desk = yield* Desk;
+      const to = 'client:t/k';
+      const refused = new Set<string>();
+      let played = 0;
+      const play = (name: string, steps: ReadonlyArray<unknown>) =>
+        desk.sequence({ to, steps }).pipe(
+          Effect.catch(() => Effect.sync(() => refused.add(`${name}: ${takeRefused().join()}`))),
+          Effect.andThen(Effect.sync(() => played++)),
+        );
+      for (const mood of MOODS) {
+        for (const traits of [NO_TRAITS, { pleased: 'dance', downcast: 'droop' }]) {
+          for (const [at, variant] of variantsFor(mood, traits).entries()) {
+            for (const style of glowStylesFor(mood)) {
+              for (const weight of ['light', 'normal', 'heavy'] as const) {
+                const name = [mood, traits.pleased ? 'clips' : 'plain', at, style, weight].join(' ');
+                const steps = weighted(mood, lit(variant, style), weight);
+                yield* play(name, steps);
+                yield* play(`${name} on the floor`, lifted(steps, 40));
+                yield* play(`${name} without motion`, withoutMotion(steps));
+              }
+            }
+          }
+        }
+        if (MOOD_EMOJI[mood]) yield* desk.emote({ to, text: MOOD_EMOJI[mood], count: 2 });
+      }
+      for (const text of Object.values(EMOJI)) yield* desk.emote({ to, text });
+      for (const speak of [DEFAULT_SPEAK, { motion: 'wave' }, { sequence: 'hello' }]) {
+        yield* desk.sequence({ to, ...ownMotion(speak)! });
+      }
+      assert.deepStrictEqual([...refused], []);
+      assert.isAbove(played, 1000);
+    }),
+  ),
+);
+
+it.live('a request the app would refuse is refused, and noted for the test to fail on', () =>
+  withFakeDesk({}, () =>
+    Effect.gen(function* () {
+      const desk = yield* Desk;
+      const refusal = (steps: ReadonlyArray<unknown>) => desk.sequence({ to: 'client:t/k', steps }).pipe(Effect.flip);
+      const cut = { kind: 'cut', holdMs: 300, easing: 'smooth' };
+      const error = yield* refusal([cut, { kind: 'repeat', times: 2, steps: [{ ...cut, turn: 'left' }] }]);
+      assert.deepStrictEqual([error.reason, error.code], ['refused', 'invalidArguments']);
+      const [noted, ...more] = takeRefused().map((line) => JSON.parse(line));
+      assert.deepStrictEqual([noted.op, noted.field, more], ['sequence.start', 'steps[1].steps[0].turn', []]);
     }),
   ),
 );

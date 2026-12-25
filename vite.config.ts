@@ -42,6 +42,8 @@ export default defineConfig({
   ],
   test: {
     include: ['test/**/*.test.ts'],
+    globalSetup: ['test/contract/compile.ts'],
+    setupFiles: ['test/contract/refused.ts'],
   },
   lint: {
     ignorePatterns: ['plugins/*/scripts/**', 'packages/*/dist/**'],
@@ -49,6 +51,13 @@ export default defineConfig({
   fmt: {
     singleQuote: true,
     printWidth: 120,
-    ignorePatterns: ['plugins/*/scripts/**', 'packages/*/dist/**', 'skills/**', 'hosts/**', '*.md'],
+    ignorePatterns: [
+      'plugins/*/scripts/**',
+      'packages/*/dist/**',
+      'test/contract/operations.json',
+      'skills/**',
+      'hosts/**',
+      '*.md',
+    ],
   },
 });

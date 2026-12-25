@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { M1 } from './contract/ids.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -189,11 +190,11 @@ test('the Codex forwarder queues a message again until codex takes it', async ()
     scenario,
     JSON.stringify({
       'inbox wait': [
-        { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } },
+        { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } },
         { exit: 0, result: { messages: [] } },
       ],
       'inbox watch': [
-        { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } },
+        { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } },
         { exit: 0, result: { messages: [] } },
       ],
       'inbox read': { exit: 0, result: { kind: 'message', sequence: 1, text: '- first point' } },

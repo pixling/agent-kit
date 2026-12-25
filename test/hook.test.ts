@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assetOrder, randomPick } from '../src/core/Conversation.ts';
 import { entryId } from '../src/runtimes/ReceiverHub.ts';
+import { M1, M2 } from './contract/ids.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = path.join(root, 'plugins/pixling-proxy/scripts/hook.mjs');
@@ -188,8 +189,8 @@ test('permission: no answer in time cancels the card and lets the host ask', () 
     'permission',
     { session_id: sid, tool_name: 'Bash', tool_input: { command: 'ls' } },
     {
-      'question ask': { exit: 0, result: { promptID: 'p1', state: 'pending' } },
-      'question result': { exit: 0, result: { question: { promptID: 'p1', state: 'pending' } } },
+      'question ask': { exit: 0, result: { promptID: M1, state: 'pending' } },
+      'question result': { exit: 0, result: { question: { promptID: M1, state: 'pending' } } },
     },
     { PIXLING_PROXY_PERMISSION_WAIT_MS: '1' },
   );
@@ -202,14 +203,14 @@ const INBOX = {
     exit: 0,
     result: {
       messages: [
-        { messageID: 'm1', sequence: 3, kind: 'message' },
-        { messageID: 'm2', sequence: 4, kind: 'message' },
+        { messageID: M1, sequence: 3, kind: 'message' },
+        { messageID: M2, sequence: 4, kind: 'message' },
       ],
     },
   },
   'inbox read': [
-    { exit: 0, result: { messageID: 'm1', sequence: 3, kind: 'message', text: 'also update the docs' } },
-    { exit: 0, result: { messageID: 'm2', sequence: 4, kind: 'closed', text: '' } },
+    { exit: 0, result: { messageID: M1, sequence: 3, kind: 'message', text: 'also update the docs' } },
+    { exit: 0, result: { messageID: M2, sequence: 4, kind: 'closed', text: '' } },
   ],
 };
 
@@ -248,7 +249,7 @@ test('wait wakes Claude Code with exit 2 when the user writes', () => {
     { session_id: sid },
     {
       'resident ensure': ENSURED,
-      'inbox wait': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } },
+      'inbox wait': { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } },
       ...INBOX,
     },
   );
@@ -300,9 +301,9 @@ test('two waiters started together hand a message to the agent once', async () =
     scen,
     JSON.stringify({
       'resident ensure': ENSURED,
-      'inbox wait': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } },
-      'inbox watch': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } },
-      'inbox read': { exit: 0, result: { messageID: 'm1', sequence: 3, kind: 'message', text: 'once only' } },
+      'inbox wait': { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } },
+      'inbox watch': { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } },
+      'inbox read': { exit: 0, result: { messageID: M1, sequence: 3, kind: 'message', text: 'once only' } },
     }),
   );
   const env = {
@@ -842,7 +843,7 @@ test('antigravity: post-invocation holds open after a reply and continues with a
     'antigravity',
     'post-invocation',
     { ...base, invocationNum: 0 },
-    { 'inbox wait': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } }, ...INBOX },
+    { 'inbox wait': { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } }, ...INBOX },
     env,
   );
   assert.deepEqual(sent(r), ['All set.']);
@@ -1135,26 +1136,8 @@ test('antigravity: post-invocation finishes reading a resident reply even if und
   fs.mkdirSync(undeliveredDir, { recursive: true });
   const transcript = path.join(logsDir, 'transcript.jsonl');
   fs.writeFileSync(transcript, JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Ready.' }) + '\n');
-  // Fake CLI that writes an undelivered file while `inbox read` is in flight: the read
-  // must not be cut short once `inbox wait` has already signaled an arrival.
-  const cli = path.join(dir, 'pixling');
-  fs.writeFileSync(
-    cli,
-    `#!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-const args = process.argv.slice(2).filter((a) => a !== '--json');
-if (args[0] === 'inbox' && args[1] === 'read') {
-  fs.writeFileSync(path.join(${JSON.stringify(undeliveredDir)}, 'late-task'), '');
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-}
-const r = spawnSync(process.execPath, [${JSON.stringify(FAKE)}, ...process.argv.slice(2)], { stdio: 'inherit' });
-process.exit(r.status ?? 1);
-`,
-    { mode: 0o755 },
-  );
-  const env = { XDG_CACHE_HOME: path.join(dir, 'cache'), PIXLING_PROXY_TURN_END_WAIT_MS: '60000', PIXLING_CLI: cli };
+  const late = path.join(undeliveredDir, 'late-task');
+  const env = { XDG_CACHE_HOME: path.join(dir, 'cache'), PIXLING_PROXY_TURN_END_WAIT_MS: '60000' };
   const base = { conversationId: sid, transcriptPath: transcript, workspacePaths: [dir], lastUserInput: 'go' };
   run('antigravity', 'session-start', base, { 'resident ensure': ENSURED }, env);
 
@@ -1162,10 +1145,17 @@ process.exit(r.status ?? 1);
     'antigravity',
     'post-invocation',
     { ...base, invocationNum: 0 },
-    { 'inbox wait': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 3, kind: 'message' }] } }, ...INBOX },
+    {
+      ...INBOX,
+      'inbox wait': { exit: 0, result: { messages: [{ messageID: M1, sequence: 3, kind: 'message' }] } },
+      // Something for the agent turns up while `inbox read` is in flight: the read must not
+      // be cut short once `inbox wait` has already signaled an arrival.
+      'inbox read': INBOX['inbox read'].map((read) => ({ ...read, delayMs: 100, touch: late })),
+    },
     env,
   );
   assert.equal(r.status, 0);
+  assert.ok(fs.existsSync(late));
   assert.equal(r.json.terminationBehavior, 'force_continue');
   assert.match(r.json.injectSteps[0].userMessage, /also update the docs/);
 }, 15_000);
@@ -1242,26 +1232,6 @@ test('a machine slow to start every time still gets what the user typed through 
   assert.match(r.json?.hookSpecificOutput?.additionalContext ?? '', /also update the docs/);
 }, 20_000);
 
-// The fake CLI, with the resident's reactions slow to answer.
-const slowReactions = (ms: number) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-slow-reactions-'));
-  const cli = path.join(dir, 'pixling');
-  fs.writeFileSync(
-    cli,
-    `#!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
-const [command, sub] = process.argv.slice(2).filter((a) => a !== '--json');
-if (command === 'resident' && ['emote', 'status', 'describe'].includes(sub)) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms});
-}
-const r = spawnSync(process.execPath, [${JSON.stringify(FAKE)}, ...process.argv.slice(2)], { stdio: 'inherit' });
-process.exit(r.status ?? 1);
-`,
-    { mode: 0o755 },
-  );
-  return cli;
-};
-
 test('a slow reaction to the turn never costs a message the user typed', () => {
   const config = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-emote-config-'));
   fs.mkdirSync(path.join(config, 'pixling'));
@@ -1273,8 +1243,8 @@ test('a slow reaction to the turn never costs a message the user typed', () => {
     'claude-code',
     'prompt',
     { session_id: sid },
-    INBOX,
-    { PIXLING_CLI: slowReactions(2500), XDG_CONFIG_HOME: config, NODE_OPTIONS: `--import ${slowLoad(500)}` },
+    { ...INBOX, 'resident describe': { delayMs: 2500 }, 'resident emote': { delayMs: 2500 } },
+    { XDG_CONFIG_HOME: config, NODE_OPTIONS: `--import ${slowLoad(500)}` },
     HOOK,
   );
   assert.equal(r.status, 0);
@@ -1565,7 +1535,7 @@ test('what the user writes while T3 Code restarts claude reaches the new one, on
       `#!/bin/sh\ncase "$*" in *"inbox wait"*) while [ ! -e ${JSON.stringify(typed)} ]; do sleep 0.05; done;; esac\nexec ${JSON.stringify(FAKE)} "$@"\n`,
       { mode: 0o755 },
     );
-    const notice = { messageID: 'm1', sequence: 3, kind: 'message' };
+    const notice = { messageID: M1, sequence: 3, kind: 'message' };
     fs.writeFileSync(log, '');
     fs.writeFileSync(
       scenario,
@@ -1739,8 +1709,8 @@ test('claude-code: wait stays zero-poll during inbox wait and wakes when a messa
     { session_id: sid },
     {
       'resident ensure': [ENSURED, { exit: 5, error: { code: 'unavailable', detail: 'restarting' } }],
-      'inbox wait': { exit: 0, result: { messages: [{ messageID: 'm-wake', sequence: 1, kind: 'message' }] } },
-      'inbox watch': { exit: 0, result: { messages: [{ messageID: 'm-wake', sequence: 1, kind: 'message' }] } },
+      'inbox wait': { exit: 0, result: { messages: [{ messageID: M1, sequence: 1, kind: 'message' }] } },
+      'inbox watch': { exit: 0, result: { messages: [{ messageID: M1, sequence: 1, kind: 'message' }] } },
       'inbox read': { exit: 0, result: { kind: 'message', sequence: 1, text: 'after restart' } },
     },
     {

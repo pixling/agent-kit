@@ -2,13 +2,20 @@
 // A stand-in for the `pixling` CLI. Appends argv to $FAKE_LOG (one JSON line) and
 // answers from $FAKE_SCENARIO: {"<subcommand> <verb>": response | [responses...]},
 // where a response is {"exit": n, "result": {...}} or {"exit": n, "error": {...}}.
-// Arrays are consumed in order; the last element repeats.
+// Arrays are consumed in order; the last element repeats. Over rpc a response may also say
+// `delayMs` (answer that much later, others meanwhile) and `touch` (a file to create at once).
+//
+// A request the app's own schemas would refuse (test/contract) is answered as the app
+// answers it, whatever the scenario says, and fails the test through $FAKE_CONTRACT_LOG.
 //
 // Supports `rpc` (NDJSON on stdin/stdout) and what holds the inbox open: `inbox wait`
 // and `inbox receive`. A request over rpc is logged to $FAKE_LOG in the argv form the
 // CLI's own subcommand would take, which is what tests read; when $FAKE_RPC_LOG is set,
 // the worker's pid and argv and the request itself are recorded there as well.
 import fs from 'node:fs';
+import { refusalOf } from './contract/validate.mjs';
+
+if (!process.env.FAKE_CONTRACT_LOG) throw new Error('FAKE_CONTRACT_LOG is not set (test/contract/refused.ts sets it)');
 
 const raw = process.argv.slice(2).filter((a) => a !== '--json');
 const SWITCHES = new Set(['--clear', '--multiplex']);
@@ -199,25 +206,23 @@ if (args[0] === 'rpc') {
       buf = buf.slice(nl + 1);
       if (line) {
         const req = JSON.parse(line);
-        const scenarioKey = OP_TO_SCENARIO[req.op];
         logRpc({ argv: process.argv.slice(2), req });
-        if (!scenarioKey) {
-          process.stdout.write(
-            JSON.stringify({
-              id: req.id,
-              ok: false,
-              operation: req.op,
-              error: { code: 'invalidArguments', problem: `unknown operation ${req.op}` },
-            }) + '\n',
-          );
+        const refused = refusalOf(req.op, req.args);
+        if (refused) {
+          fs.appendFileSync(process.env.FAKE_CONTRACT_LOG, JSON.stringify({ op: req.op, ...refused }) + '\n');
+          const error = { code: 'invalidArguments', ...refused };
+          process.stdout.write(JSON.stringify({ id: req.id, ok: false, operation: req.op, error }) + '\n');
         } else {
           fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(canonicalArgv(req.op, req.args)) + '\n');
           const key = typeof req.args?.key === 'string' ? req.args.key : null;
-          const r = nextResponse(scenarioKey, key);
+          const r = nextResponse(OP_TO_SCENARIO[req.op], key);
           const doc = r.error
             ? { id: req.id, ok: false, operation: req.op, error: r.error }
             : { id: req.id, ok: true, operation: req.op, result: r.result ?? {} };
-          process.stdout.write(JSON.stringify(doc) + '\n');
+          if (r.touch) fs.writeFileSync(r.touch, '');
+          const answer = () => process.stdout.write(JSON.stringify(doc) + '\n');
+          if (r.delayMs) setTimeout(answer, r.delayMs);
+          else answer();
         }
       }
       nl = buf.indexOf('\n');

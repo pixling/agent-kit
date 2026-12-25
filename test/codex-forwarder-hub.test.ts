@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'vite-plus/test';
 import { entryId, FORWARDER_HUB_DIR } from '../src/runtimes/ReceiverHub.ts';
+import { M1, M2 } from './contract/ids.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hubScript = path.join(root, 'plugins/pixling-proxy/scripts/codex-forwarder.mjs');
@@ -59,15 +60,15 @@ test('codex forwarder hub multiplexes two Codex threads through one inbox wait -
     scenario,
     JSON.stringify({
       'inbox wait k1': [
-        { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 2, kind: 'message' }] } },
+        { exit: 0, result: { messages: [{ messageID: M1, sequence: 2, kind: 'message' }] } },
         { hold: true },
       ],
       'inbox wait k2': [
-        { exit: 0, result: { messages: [{ messageID: 'm2', sequence: 3, kind: 'message' }] } },
+        { exit: 0, result: { messages: [{ messageID: M2, sequence: 3, kind: 'message' }] } },
         { hold: true },
       ],
-      'inbox watch k1': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 2, kind: 'message' }] } },
-      'inbox watch k2': { exit: 0, result: { messages: [{ messageID: 'm2', sequence: 3, kind: 'message' }] } },
+      'inbox watch k1': { exit: 0, result: { messages: [{ messageID: M1, sequence: 2, kind: 'message' }] } },
+      'inbox watch k2': { exit: 0, result: { messages: [{ messageID: M2, sequence: 3, kind: 'message' }] } },
       'inbox read': { exit: 0, result: { kind: 'message', sequence: 2, text: 'hello from desk' } },
     }),
   );
@@ -247,10 +248,10 @@ test('codex forwarder hub restarts wait --multiplex after a non-64 crash and del
     JSON.stringify({
       'inbox wait --multiplex': [{ exit: 1 }, { exit: 0 }],
       'inbox wait k-crash': [
-        { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 2, kind: 'message' }] } },
+        { exit: 0, result: { messages: [{ messageID: M1, sequence: 2, kind: 'message' }] } },
         { hold: true },
       ],
-      'inbox watch k-crash': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 2, kind: 'message' }] } },
+      'inbox watch k-crash': { exit: 0, result: { messages: [{ messageID: M1, sequence: 2, kind: 'message' }] } },
       'inbox read': { exit: 0, result: { kind: 'message', sequence: 2, text: 'after restart' } },
     }),
   );
@@ -311,11 +312,11 @@ test('codex forwarder hub falls back to per-session inbox wait when CLI rejects 
     JSON.stringify({
       'inbox wait --multiplex': { exit: 64 },
       'inbox wait': [
-        { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 2, kind: 'message' }] } },
+        { exit: 0, result: { messages: [{ messageID: M1, sequence: 2, kind: 'message' }] } },
         { exit: 0, result: { messages: [] } },
       ],
       'inbox watch': [
-        { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 2, kind: 'message' }] } },
+        { exit: 0, result: { messages: [{ messageID: M1, sequence: 2, kind: 'message' }] } },
         { exit: 0, result: { messages: [] } },
       ],
       'inbox read': { exit: 0, result: { kind: 'message', sequence: 2, text: 'fallback message' } },
@@ -383,10 +384,10 @@ test('codex forwarder hub retires a thread permanently when codex queue reports 
     scenario,
     JSON.stringify({
       'inbox wait k-gone': [
-        { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 2, kind: 'message' }] } },
+        { exit: 0, result: { messages: [{ messageID: M1, sequence: 2, kind: 'message' }] } },
         { hold: true },
       ],
-      'inbox watch k-gone': { exit: 0, result: { messages: [{ messageID: 'm1', sequence: 2, kind: 'message' }] } },
+      'inbox watch k-gone': { exit: 0, result: { messages: [{ messageID: M1, sequence: 2, kind: 'message' }] } },
       'inbox read': { exit: 0, result: { kind: 'message', sequence: 2, text: 'hello?' } },
     }),
   );
