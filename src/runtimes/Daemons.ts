@@ -11,6 +11,7 @@ import {
   currentReceiver,
   withReceiverLock,
   HUB_LOCK,
+  OLD_HUB_LOCK,
   RECEIVER_HUB_DIR,
   registerHubEntry,
   removeHubEntry,
@@ -24,14 +25,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export interface Daemon {
   readonly lock: string;
   readonly script: string;
-  readonly hub?: { readonly dir: string; readonly lock: string };
+  // `replaces`: the lock of an older hub over the same registry, stopped when this one starts.
+  readonly hub?: { readonly dir: string; readonly lock: string; readonly replaces?: string };
 }
 
 // Keeps the inbox open so the user can type to the resident.
 export const RECEIVER: Daemon = {
   lock: 'receiver',
   script: 'receiver-daemon.mjs',
-  hub: { dir: RECEIVER_HUB_DIR, lock: HUB_LOCK },
+  hub: { dir: RECEIVER_HUB_DIR, lock: HUB_LOCK, replaces: OLD_HUB_LOCK },
 };
 
 export class Daemons extends Context.Service<
@@ -47,6 +49,9 @@ export class Daemons extends Context.Service<
         readonly detached?: boolean;
         readonly ownerId?: string;
         readonly watchOnly?: 'binding' | 'idle';
+        // Only registers with the hub, for one that runs already: starting it is left to
+        // a later `start`, once there is a resident to listen for.
+        readonly registerOnly?: boolean;
         // Arguments after <namespace> <key> <hostPid>.
         readonly extra?: ReadonlyArray<string>;
       },
@@ -66,7 +71,7 @@ const DaemonsOnly = Layer.effect(Daemons)(
     return Daemons.of({
       start: Effect.fn('Daemons.start')(function* (
         daemon,
-        { hostPid, detached = true, extra = [], ownerId, watchOnly },
+        { hostPid, detached = true, extra = [], ownerId, watchOnly, registerOnly = false },
       ) {
         const isReceiverHub = daemon.hub?.dir === RECEIVER_HUB_DIR;
         const watchForStow = isReceiverHub && config.stowOnExit && (hostPid ?? 0) > 0;
@@ -100,8 +105,10 @@ const DaemonsOnly = Layer.effect(Daemons)(
               }),
             );
           } else yield* registration;
+          if (registerOnly) return;
           const hubLocks = deskLocks();
           if (yield* hubLocks.lock(daemon.hub.lock)) {
+            if (daemon.hub.replaces) yield* hubLocks.stopHolder(daemon.hub.replaces);
             const child = yield* Effect.sync(() => {
               const child = spawn(nodeRuntime(), [path.join(here, daemon.script), '--hub'], {
                 detached: true,

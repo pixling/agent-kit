@@ -3,13 +3,14 @@
 // sessions, and exits cleanly when empty.
 import { test } from 'vite-plus/test';
 import assert from 'node:assert/strict';
+import { Effect } from 'effect';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { strings } from '../src/core/text.ts';
-import { entryExpiredReason, entryId } from '../src/runtimes/ReceiverHub.ts';
+import { entryExpiredReason, entryId, withReceiverLock } from '../src/runtimes/ReceiverHub.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hubScript = path.join(root, 'plugins/pixling-proxy/scripts/receiver-daemon.mjs');
@@ -362,6 +363,7 @@ test('the shared hub stows a resident promptly when its host is force-killed (SI
     const stow = readCalls().find((c) => c[0] === 'resident' && c[1] === 'stow');
     assert.ok(stow, 'hub stowed resident after host SIGKILL');
     assert.equal(stow[stow.indexOf('--to') + 1], 'client:antigravity/killed-1');
+    assert.ok(stow.includes('--rest'), 'the session may be resumed');
   } finally {
     if (dummyHost.exitCode === null) dummyHost.kill('SIGKILL');
     if (hub.exitCode === null) hub.kill('SIGTERM');
@@ -450,6 +452,70 @@ test('the shared hub watches host exit without holding inbox when receive=false,
     ]);
   } finally {
     if (dummyHost.exitCode === null) dummyHost.kill('SIGKILL');
+    if (hub.exitCode === null) hub.kill('SIGTERM');
+  }
+}, 20_000);
+
+test('a session registered again before the hub gets to it keeps its resident', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-hub-resumed-'));
+  const cache = path.join(dir, 'cache');
+  const calls = path.join(dir, 'calls.jsonl');
+  fs.writeFileSync(calls, '');
+  fs.writeFileSync(path.join(dir, 'scenario.json'), '{}');
+  const pair = { namespace: 'claude-code', key: 'resumed-1' };
+  const file = path.join(
+    cache,
+    'pixling-proxy',
+    '.receiver-hub',
+    'entries',
+    `${entryId(pair.namespace, pair.key)}.json`,
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const host = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' });
+  const [last, next] = [host(), host()];
+  const register = (hostPid: number, registeredAt: number) =>
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ ...pair, hostPid, idleCloseMs: 0, registeredAt, receive: false, stowOnExit: true }),
+    );
+  register(last.pid!, 1);
+  const saved = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = cache;
+  const hub = spawn(process.execPath, [hubScript, '--hub'], {
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      PIXLING_CLI: path.join(root, 'test/fake-pixling.mjs'),
+      FAKE_LOG: calls,
+      FAKE_SCENARIO: path.join(dir, 'scenario.json'),
+      XDG_CONFIG_HOME: path.join(dir, 'config'),
+      PIXLING_PROXY_HOST_CHECK_MS: '50',
+    },
+  });
+  try {
+    // The resuming hook holds the lock while the hub finds the last host gone and queues.
+    await Effect.runPromise(
+      withReceiverLock(
+        pair,
+        Effect.promise(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          last.kill('SIGKILL');
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          register(next.pid!, 2);
+        }),
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(fs.readFileSync(calls, 'utf8'), '');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).hostPid, next.pid);
+    // It is still watched: when this host goes too, the resident rests.
+    next.kill('SIGKILL');
+    await waitFor(() => fs.readFileSync(calls, 'utf8').includes('"--rest"'));
+  } finally {
+    if (saved === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = saved;
+    last.kill('SIGKILL');
+    next.kill('SIGKILL');
     if (hub.exitCode === null) hub.kill('SIGTERM');
   }
 }, 20_000);

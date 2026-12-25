@@ -10,8 +10,8 @@ import {
   observed,
   residentDisconnected,
   residentOnDesk,
+  restResident,
   showPending,
-  stowResident,
   takeUserMessages,
   turnEnded,
   turnStarted,
@@ -23,7 +23,7 @@ import type { Desk } from '../../pixling/Desk.ts';
 import { hostGone, type SessionExtension } from '../base.ts';
 import { Daemons, DaemonsLive, RECEIVER } from '../Daemons.ts';
 import { PROMPT_OPTIONAL_SECONDS } from './budgets.ts';
-import { currentReceiver, withReceiverLock } from '../ReceiverHub.ts';
+import { currentReceiver, type HubEntry, withReceiverLock } from '../ReceiverHub.ts';
 import { forgetOldSessions, lastActive, SessionLocks, sessionFiles } from '../SessionFiles.ts';
 import { log } from '../log.ts';
 import { alive, isHostAlive, nodeRuntime } from '../process.ts';
@@ -52,25 +52,76 @@ const wantsTools = Effect.gen(function* () {
   return noticesTools && (yield* (yield* SessionStore).isBound);
 });
 
-// Starts what lets the user write to the resident. Safe to run again: each daemon is
-// held by a lock, so a running one is left alone.
-const listen = Effect.fn('hook.listen')(function* (input: HookInput, takeover = false) {
+// The process whose end is the session's: the host, or the app that restarts it.
+const watchedPid = Effect.gen(function* () {
   const host = yield* HookHost;
+  return (yield* host.appPid ?? Effect.succeed(null)) ?? (yield* host.pid);
+});
+
+// The session went on in another process: what is left of the old one must not take it back.
+const heldByAnother = (entry: HubEntry | undefined, hostPid: number | null): boolean =>
+  !!entry?.hostPid && entry.hostPid !== hostPid && isHostAlive(entry.hostPid, entry.hostStartedAt);
+
+// Puts the session's host on the watch list, before its resident is asked for: whoever is
+// about to rest the resident, because the last host is gone, looks there first, under the
+// same lock. What a running session has already is left alone. `added` names what this
+// registered; undefined when the lock could not be had.
+const register = Effect.fn('hook.register')(function* (begins: boolean) {
   const daemons = yield* Daemons;
-  const hostPid = (yield* host.appPid ?? Effect.succeed(null)) ?? (yield* host.pid);
+  const store = yield* SessionStore;
+  const config = yield* ProxyConfig;
   const session = yield* CurrentSession;
+  const hostPid = yield* watchedPid;
   return yield* withReceiverLock(
     session,
     Effect.gen(function* () {
       const current = currentReceiver(session);
-      // A late Stop from the old host must not reclaim a transferred session.
-      if (
-        !takeover &&
-        current?.hostPid &&
-        current.hostPid !== hostPid &&
-        isHostAlive(current.hostPid, current.hostStartedAt)
-      )
-        return;
+      const ended = yield* store.isEnded;
+      yield* store.setEnded(false);
+      if (!begins && heldByAnother(current, hostPid)) return { added: null };
+      const running =
+        !!current &&
+        !ended &&
+        !current.retryStow &&
+        current.receive === config.receive &&
+        current.hostPid === (hostPid ?? 0) &&
+        (!hostPid || isHostAlive(hostPid, current.hostStartedAt));
+      if (running) return { added: null };
+      yield* daemons.start(RECEIVER, { hostPid, watchOnly: 'binding', registerOnly: true });
+      return { added: currentReceiver(session)?.registeredAt ?? null };
+    }),
+  );
+});
+
+// Nothing to listen for after all. Another hook of the session may have registered since.
+const unregister = Effect.fn('hook.unregister')(function* (added: number | null, stowed: boolean) {
+  const host = yield* HookHost;
+  const daemons = yield* Daemons;
+  const session = yield* CurrentSession;
+  yield* withReceiverLock(
+    session,
+    Effect.gen(function* () {
+      if (!stowed && (added === null || currentReceiver(session)?.registeredAt !== added)) return;
+      yield* daemons.stop(RECEIVER);
+      if (host.onSessionEnd) yield* host.onSessionEnd;
+    }),
+  );
+});
+
+// Starts what lets the user write to the resident, once it is on the desk. Safe to run
+// again: each daemon is held by a lock, so a running one is left alone. True unless the
+// session ended or went on elsewhere.
+const listen = Effect.fn('hook.listen')(function* (input: HookInput, begins = false) {
+  const host = yield* HookHost;
+  const daemons = yield* Daemons;
+  const store = yield* SessionStore;
+  const hostPid = yield* watchedPid;
+  const session = yield* CurrentSession;
+  return yield* withReceiverLock(
+    session,
+    Effect.gen(function* () {
+      if (yield* store.isEnded) return;
+      if (!begins && heldByAnother(currentReceiver(session), hostPid)) return;
       yield* daemons.start(RECEIVER, { hostPid });
       if (host.onSessionStart) yield* host.onSessionStart({ sessionId: input.sessionId, hostPid });
       return true;
@@ -78,10 +129,41 @@ const listen = Effect.fn('hook.listen')(function* (input: HookInput, takeover = 
   );
 });
 
-// Binds the resident and starts what lets the user write to it.
-const connect = Effect.fn('hook.connect')(function* (input: HookInput, unattended: boolean, takeover = false) {
-  const state = yield* ensureResident();
-  if (state === 'onDesk' && !unattended && !(yield* listen(input, takeover))) return null;
+// Asks for the resident, outside the lock: the desk may take its time, and the session's
+// end must not wait for it. An end that came meanwhile may have reached the desk first,
+// and this brought the resident back after it: it rests again.
+const ensureOpen = Effect.fn('hook.ensureOpen')(function* (options: { readonly patient?: boolean } = {}) {
+  const store = yield* SessionStore;
+  const state = yield* ensureResident(options);
+  if (state !== 'onDesk' || !(yield* store.isEnded)) return state;
+  const rested = yield* withReceiverLock(
+    yield* CurrentSession,
+    Effect.gen(function* () {
+      if (!(yield* store.isEnded)) return false;
+      yield* restResident();
+      return true;
+    }),
+  );
+  return rested === false ? state : null;
+});
+
+// The session begins (or is resumed), or the user prompts in it: both mean it is on, so
+// its resident comes back if it rests. No other event may do this, as it can arrive after
+// the end.
+const connect = Effect.fn('hook.connect')(function* (input: HookInput, unattended: boolean, begins: boolean) {
+  const store = yield* SessionStore;
+  if (yield* store.isStowed) return 'stowed';
+  if (unattended) {
+    yield* store.setEnded(false);
+    return yield* ensureOpen({ patient: begins });
+  }
+  const registered = yield* register(begins);
+  if (!registered) return null;
+  const state = yield* ensureOpen({ patient: begins });
+  if (state !== 'onDesk') yield* unregister(registered.added, state === 'stowed');
+  else if (begins || registered.added !== null) {
+    if (!(yield* listen(input, begins))) return null;
+  }
   return state;
 });
 
@@ -96,17 +178,6 @@ const sessionStart = Effect.fn('hook.sessionStart')(function* (input: HookInput,
   // A session that begins, not one that goes on (resumed, cleared, compacted).
   if (!input.source || input.source === 'startup') yield* noticeStart;
   return host.tell('session-start', boundContext(yield* CurrentSession));
-});
-
-// Pixling may start after the session did: the next event connects instead. True
-// when this one did.
-const connectLate = Effect.fn('hook.connectLate')(function* (input: HookInput, unattended: boolean) {
-  const store = yield* SessionStore;
-  if ((yield* store.isBound) || (yield* store.isStowed)) return false;
-  if ((yield* connect(input, unattended)) !== 'onDesk') return false;
-  if (yield* watching) yield* startReading(input.transcriptPath);
-  yield* Effect.logInfo(`connected late`);
-  return true;
 });
 
 // Optional test override for the resident disconnect check interval during waits.
@@ -137,13 +208,11 @@ const stop = Effect.fn('hook.stop')(function* (input: HookInput, unattended: boo
     yield* clearStepEnded;
     return NOTHING;
   }
-  const late = yield* connectLate(input, unattended);
-  if (yield* store.isStowed) return NOTHING;
   yield* turnEnded(input.finalText ?? lastAssistantText(input.transcriptPath, host.activitiesOf));
   // A daemon that took the session for gone (its host unknown, quiet for hours: see
   // hostGone) is back by the end of the next turn, after the reply, which never waits
   // for it.
-  if (!late && !unattended && (yield* store.isBound)) yield* listen(input);
+  if (!unattended && (yield* store.isBound)) yield* listen(input);
   // Optionally hold the turn open for the user's answer on the resident, where
   // nothing else wakes an idle session for it.
   const config = yield* ProxyConfig;
@@ -154,9 +223,8 @@ const stop = Effect.fn('hook.stop')(function* (input: HookInput, unattended: boo
     holdMs > 0 &&
     !input.turnContinued &&
     (yield* store.isBound) &&
-    !(yield* store.isStowed)
+    (yield* residentOnDesk())
   ) {
-    if (!late && !(yield* residentOnDesk())) return NOTHING;
     const texts = yield* waitWhileConnected(input, holdMs);
     if (texts.length) {
       yield* turnStarted;
@@ -178,13 +246,10 @@ const postInvocation = Effect.fn('hook.postInvocation')(function* (input: HookIn
   if (unattended || holdMs <= 0 || !config.receive || !host.stepEndedReply || !host.continueStep) return NOTHING;
   const ended = host.stepEndedReply(input.transcriptPath);
   if (!ended) return NOTHING;
-  const late = yield* connectLate(input, unattended);
-  if ((yield* store.isStowed) || !(yield* store.isBound)) return NOTHING;
+  if ((yield* store.isStowed) || (yield* store.isEnded) || !(yield* store.isBound)) return NOTHING;
   yield* turnEnded(ended.text);
   yield* store.setMemo(STEP_ENDED_MEMO, true);
-  if (yield* store.isStowed) return NOTHING;
-  if (!late && !(yield* residentOnDesk())) return NOTHING;
-  if (!late) yield* listen(input);
+  if (!(yield* residentOnDesk()) || !(yield* listen(input))) return NOTHING;
   const interruptWatch = host.waitInterrupted
     ? yield* Effect.forkChild(host.waitInterrupted(input), { startImmediately: true })
     : null;
@@ -209,6 +274,30 @@ const postInvocation = Effect.fn('hook.postInvocation')(function* (input: HookIn
   }).pipe(Effect.ensuring(interruptWatch ? Fiber.interrupt(interruptWatch) : Effect.void));
 });
 
+// At a session's start `wait` runs beside the hook that begins it, and may come first: so
+// it asks for the resident too, never waiting on a pair that is not bound yet, but only
+// that hook says the session is on again. A `wait` that comes after the end finds it over,
+// and gives up once no such hook can be left.
+const BEGIN_WAIT_MS = 15_000;
+const BEGIN_POLL = '250 millis';
+const connected = Effect.fn('hook.connected')(function* (input: HookInput) {
+  const store = yield* SessionStore;
+  for (const until = Date.now() + BEGIN_WAIT_MS; Date.now() < until; yield* Effect.sleep(BEGIN_POLL)) {
+    if (yield* store.isEnded) continue;
+    const state = yield* ensureOpen({ patient: true });
+    if (state === 'onDesk' && (yield* listen(input))) return true;
+    // Refused: the last host still has the session, or its hub just ended it, and the new
+    // start is still to come.
+    if (state === 'stowed' || (state === null && !(yield* store.isEnded))) return false;
+  }
+  return false;
+});
+// After a turn: the session's end may have come first.
+const stillConnected = (input: HookInput) =>
+  Effect.gen(function* () {
+    return (yield* residentOnDesk()) && !!(yield* listen(input));
+  });
+
 // Blocks until the user writes, then wakes the session with the message. One waiter per session.
 const wait = Effect.fn('hook.wait')(function* (input: HookInput, unattended: boolean) {
   const host = yield* HookHost;
@@ -217,9 +306,9 @@ const wait = Effect.fn('hook.wait')(function* (input: HookInput, unattended: boo
   const locks = yield* SessionLocks;
   const wake = host.wakesFromWait;
   const pid = (yield* host.pid) ?? 0;
-  if (wake && (yield* host.appPid ?? Effect.succeed(null))) {
-    // The app went on in a new process: the old one's waiter has nobody left to wake. At
-    // a session's start the new process is the one to hear, even if the old still ends.
+  if (wake) {
+    // The session went on in a new process: the old one's waiter has nobody left to wake.
+    // At a session's start the new process is the one to hear, even if the old still ends.
     const before = yield* store.memo(WAITER_HOST_MEMO);
     if (typeof before === 'number' && before !== pid && (input.source || !alive(before))) {
       yield* locks.stopHolder('waiter');
@@ -230,9 +319,7 @@ const wait = Effect.fn('hook.wait')(function* (input: HookInput, unattended: boo
   }
   return yield* Effect.gen(function* () {
     yield* store.setMemo(WAITER_HOST_MEMO, pid);
-    // SessionStart runs its hooks in parallel: bind here too, so waiting never
-    // starts on a pair that is not bound yet.
-    if ((yield* connect(input, unattended)) !== 'onDesk') return NOTHING;
+    if (!(yield* input.source ? connected(input) : stillConnected(input))) return NOTHING;
     // Ends if the host crashes; `inbox wait` itself exits on stowed/notBound and
     // survives Pixling restarts without idle polling.
     const gone = hostGone(pid, lastActive(host.id, input.sessionId));
@@ -257,10 +344,17 @@ const MIN_LOOK_MS = 500;
 
 const prompt = Effect.fn('hook.prompt')(function* (input: HookInput, unattended: boolean) {
   const host = yield* HookHost;
+  const store = yield* SessionStore;
   yield* clearStepEnded;
-  // Cut short once bound, it still bound here: an already bound session returns at once.
-  const connected = yield* Effect.timeoutOption(connectLate(input, unattended), promptLeftMs());
-  const late = Option.isSome(connected) ? connected.value : yield* (yield* SessionStore).isBound;
+  const wasBound = yield* store.isBound;
+  const wasOn = wasBound && !(yield* store.isEnded);
+  const state = yield* Effect.timeoutOption(connect(input, unattended, false), promptLeftMs());
+  // Cut short once bound, it still bound here.
+  const on = Option.isSome(state) ? state.value === 'onDesk' : yield* store.isBound;
+  // What was said without a resident is old by now.
+  if (on && !wasOn && (yield* watching)) yield* startReading(input.transcriptPath);
+  // Pixling may start after the session did: the agent hears of the resident only now.
+  const late = on && !wasBound;
   yield* turnStarted;
   // The reaction to the turn's start runs alongside and never holds the messages back:
   // it gets what time is left once they are in hand, and is cut off with the hook.
@@ -335,8 +429,8 @@ const sessionEnd = Effect.fn('hook.sessionEnd')(function* (input: HookInput, una
   if (unattended) return NOTHING;
   const session = yield* CurrentSession;
   const appPid = yield* host.appPid ?? Effect.succeed(null);
-  // The app resumes this conversation in a new process, and a resident put away could
-  // not come back for it. `/clear` is the one end that is final.
+  // The app resumes this conversation in a new process, between turns: the resident stays
+  // on the desk meanwhile. After `/clear` the conversation is another.
   if (appPid && input.reason !== 'clear') {
     // Only this process's own waiter: the next one's may be listening already.
     const store = yield* SessionStore;
@@ -347,15 +441,16 @@ const sessionEnd = Effect.fn('hook.sessionEnd')(function* (input: HookInput, una
   yield* withReceiverLock(
     session,
     Effect.gen(function* () {
+      // Resumed by another host already: the resident is that one's.
       const entry = currentReceiver(session);
-      if (entry?.hostPid && (pid !== entry.hostPid || !isHostAlive(pid, entry.hostStartedAt))) return;
+      if (entry?.hostPid && pid !== entry.hostPid) return;
       if (host.onSessionEnd) yield* host.onSessionEnd;
       yield* locks.stopHolder('waiter');
       // Leave the watch in place while SessionEnd runs. The hub gets one bounded
       // attempt if the hook fails or the host cuts it short.
       const done =
         !config.stowOnExit ||
-        (yield* stowResident().pipe(Effect.timeoutOption('1 second'), Effect.map(Option.getOrElse(() => false))));
+        (yield* restResident().pipe(Effect.timeoutOption('1 second'), Effect.map(Option.getOrElse(() => false))));
       yield* daemons.stop(RECEIVER, undefined, !done);
     }),
   );

@@ -215,13 +215,17 @@ export const Mismatched = Context.Reference<(error: DeskError, desk: Desk['Servi
 export class Desk extends Context.Service<
   Desk,
   {
+    // Brings back a resident that rests since its session ended.
     // `initial`: settings for a resident this call creates (an existing one keeps its own).
     ensure(
       pair: Pair,
       resident?: { assetID: string; name: string; initial?: Record<string, unknown> | undefined },
     ): Effect.Effect<ResidentState, DeskError>;
-    // Puts one placed resident back into the zukan (never deletes it from the zukan).
-    stow(to: string): Effect.Effect<void, DeskError>;
+    // The session of this resident ended: it leaves the desk, and the next `ensure` of its
+    // pair brings the same one back. Only the person puts a resident away for good.
+    rest(to: string): Effect.Effect<void, DeskError>;
+    // Whether it is on the desk, without bringing it back if it is not (as `ensure` would).
+    isOnDesk(to: string): Effect.Effect<boolean, DeskError>;
     // The ids of every resident in the zukan, in zukan order.
     residents(): Effect.Effect<ReadonlyArray<string>, DeskError>;
     // How each receipt went, for the log, and whether the resident was off the desk.
@@ -358,7 +362,15 @@ export class Desk extends Context.Service<
             },
             Ensured,
           ).pipe(Effect.map(({ state }) => (state === 'unavailable' ? 'appearing' : state))),
-        stow: (to) => call('resident.stow', { to }, Schema.Unknown).pipe(Effect.asVoid),
+        rest: (to) => call('resident.stow', { to, rest: true }, Schema.Unknown).pipe(Effect.asVoid),
+        isOnDesk: (to) =>
+          call('resident.describe', { to }, Schema.Unknown).pipe(
+            Effect.as(true),
+            Effect.catchIf(
+              (error) => error.offDesk,
+              () => Effect.succeed(false),
+            ),
+          ),
         residents: () =>
           Effect.gen(function* () {
             const ids: string[] = [];

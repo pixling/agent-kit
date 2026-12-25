@@ -65,13 +65,20 @@ export function randomPick(ids: ReadonlyArray<string>, key: string): string | un
   return ids[createHash('sha256').update(`${RANDOM}\0${key}`).digest().readUInt32BE(0) % ids.length];
 }
 
-// Binds (or recovers) the resident. A stowed pair stays quiet for the rest of the
-// session; null means Pixling cannot be reached.
-export const ensureResident = Effect.fn('ensureResident')(function* (): Effect.fn.Return<
-  EnsureState,
-  never,
-  CurrentSession | SessionStore | ProxyConfig | Desk
-> {
+// Nothing shows and nothing is asked: the person put the resident away, or the session
+// ended. A hook may still arrive after the end, and must find nothing to do.
+const isQuiet = Effect.gen(function* () {
+  const store = yield* SessionStore;
+  return (yield* store.isStowed) || (yield* store.isEnded);
+});
+
+// Binds the resident, or brings back the session's own, which rests since the session
+// ended. So only for a session that begins or goes on: anything that may come after the
+// end uses `residentOnDesk`. A resident put away stays away; null means there is none to
+// show on now. `patient`: gives one that cannot be listed yet a moment.
+export const ensureResident = Effect.fn('ensureResident')(function* (
+  options: { readonly patient?: boolean } = {},
+): Effect.fn.Return<EnsureState, never, CurrentSession | SessionStore | ProxyConfig | Desk> {
   const session = yield* CurrentSession;
   const store = yield* SessionStore;
   const config = yield* ProxyConfig;
@@ -80,8 +87,9 @@ export const ensureResident = Effect.fn('ensureResident')(function* (): Effect.f
   const initial = (yield* Expression).initialSettings ?? undefined;
 
   const lookup = desk.ensure(session).pipe(Effect.result);
-  let found: Effect.Success<typeof lookup> | undefined;
-  if (!(yield* store.isBound)) {
+  let found = (yield* store.isBound) ? yield* lookup : undefined;
+  if (!found || (found._tag === 'Failure' && found.failure.needsAsset)) {
+    found = undefined;
     // Try the session's own pick first, then the rest of the list in order.
     for (const asset of assetOrder(config.asset, session.key)) {
       let assetID = asset;
@@ -99,10 +107,11 @@ export const ensureResident = Effect.fn('ensureResident')(function* (): Effect.f
       // Already bound (another hook got there first, with another asset): use that one.
       if (found.failure.alreadyBound) break;
     }
+    if (!found || (found._tag === 'Failure' && found.failure.reason === 'refused')) found = yield* lookup;
   }
-  if (!found || (found._tag === 'Failure' && found.failure.reason === 'refused')) found = yield* lookup;
-  // The binding exists but the resident cannot be listed yet. Give it a moment.
-  for (let i = 0; i < ENSURE_RETRIES && found._tag === 'Success' && found.success === 'appearing'; i++) {
+  // The binding exists but the resident cannot be listed yet.
+  const retries = options.patient ? ENSURE_RETRIES : 0;
+  for (let i = 0; i < retries && found._tag === 'Success' && found.success === 'appearing'; i++) {
     yield* Effect.sleep(ENSURE_RETRY_WAIT);
     found = yield* lookup;
   }
@@ -118,39 +127,34 @@ export const ensureResident = Effect.fn('ensureResident')(function* (): Effect.f
   return found.success === 'appearing' ? null : 'onDesk';
 });
 
-// Puts the session's resident back into the zukan when the session ends or its host
-// exits. Silent when Pixling is unreachable or the resident is already off the desk.
-export const stowResident = Effect.fn('stowResident')(function* (
-  options: { readonly requireBound?: boolean } = {},
-): Effect.fn.Return<boolean, never, CurrentSession | SessionStore | Desk> {
+// The session ended, or its host is gone: its resident leaves the desk until the session
+// goes on. Ended either way, even when the desk cannot be told: false then, to try again.
+export const restResident = Effect.fn('restResident')(function* (): Effect.fn.Return<
+  boolean,
+  never,
+  CurrentSession | SessionStore | Desk
+> {
   const session = yield* CurrentSession;
   const store = yield* SessionStore;
-  const requireBound = options.requireBound ?? true;
-  if ((requireBound && !(yield* store.isBound)) || (yield* store.isStowed)) return false;
+  if (yield* store.isStowed) return true;
+  yield* store.setEnded(true);
   const desk = yield* Desk;
-  const stowed = yield* desk.stow(session.selector).pipe(
+  return yield* desk.rest(session.selector).pipe(
+    Effect.andThen(Effect.logInfo(`${session.selector} rests`)),
     Effect.as(true),
-    Effect.catchTag('DeskError', (error) => {
-      if (error.reason === 'refused' && error.code === 'targetNotFound') {
-        return Effect.logInfo(`${session.selector} stow already off desk`).pipe(Effect.as(true));
-      }
-      return Effect.logInfo(`${session.selector} stow ${error.summary}`).pipe(Effect.as(false));
-    }),
+    Effect.catchTag('DeskError', (error) =>
+      Effect.logInfo(`${session.selector} rest ${error.summary}`).pipe(Effect.as(error.offDesk)),
+    ),
   );
-  if (stowed) {
-    yield* store.markStowed;
-    yield* Effect.logInfo(`${session.selector} stowed on exit`);
-  }
-  return stowed;
 });
 
-// One message on the resident. False when it did not get there.
+// One message on the resident. `gone`: the desk took it, but the resident has left. Off
+// the desk can also mean only that no window shows it right now, which counts as sent.
 const send = Effect.fn('send')(function* (
   body: string,
   options: { readonly requestID?: string; readonly still?: boolean } = {},
 ) {
   const session = yield* CurrentSession;
-  const store = yield* SessionStore;
   const desk = yield* Desk;
   const sent = yield* desk
     .send({ to: session.selector, author: session.author, text: body, ...options })
@@ -159,15 +163,12 @@ const send = Effect.fn('send')(function* (
         Effect.logInfo(`${session.selector} send ${error.summary}`).pipe(Effect.as(null)),
       ),
     );
-  if (!sent) return false;
-  // Off the desk can mean put away, or only that no window shows it right now. Only
-  // the first keeps the session quiet for good.
-  if (sent.offDesk) {
-    const state = yield* desk.ensure(session).pipe(Effect.orElseSucceed(() => null));
-    if (state === 'stowed') yield* store.markStowed;
-  }
+  if (!sent) return 'failed' as const;
   if (sent.outcomes.length) yield* Effect.logInfo(`${session.selector} send ${sent.outcomes.join(',')}`);
-  return true;
+  if (sent.offDesk && !(yield* desk.isOnDesk(session.selector).pipe(Effect.orElseSucceed(() => true)))) {
+    return 'gone' as const;
+  }
+  return 'sent' as const;
 });
 
 // The same stretch of a session with the same words is the same message, however often
@@ -192,7 +193,8 @@ const showBatch = Effect.fn('showBatch')(function* ({ items, position }: Batch) 
   const session = yield* CurrentSession;
   const admitted = items.filter((item) => admits(show, item));
   for (const { text, still } of bubbles(admitted, yield* maxChars).slice(-MAX_BUBBLES_PER_FLUSH)) {
-    if (!(yield* send(text, { requestID: requestID(session.selector, position, text), still }))) return false;
+    if ((yield* send(text, { requestID: requestID(session.selector, position, text), still })) === 'failed')
+      return false;
   }
   if (admitted.length) {
     const lastText = admitted.findLast((item) => item.kind === 'text');
@@ -209,7 +211,7 @@ const showBatch = Effect.fn('showBatch')(function* ({ items, position }: Batch) 
 export const showPending = Effect.fn('showPending')(function* (options: { readonly force?: boolean } = {}) {
   const { show } = yield* ProxyConfig;
   const store = yield* SessionStore;
-  if (!watches(show) || (yield* store.isStowed)) return;
+  if (!watches(show) || (yield* isQuiet)) return;
   if (!options.force && !isDue(show, (yield* store.shown).at, yield* Clock.currentTimeMillis)) return;
   const source = yield* ActivitySource;
   yield* source.drain(showBatch);
@@ -219,7 +221,7 @@ export const showPending = Effect.fn('showPending')(function* (options: { readon
 // resident bound and on the desk: otherwise every moment would be a call bound to fail.
 const notice = Effect.fn('notice')(function* (moment: Moment) {
   const store = yield* SessionStore;
-  if (!(yield* store.isBound) || (yield* store.isStowed)) return;
+  if (!(yield* store.isBound) || (yield* isQuiet)) return;
   const expression = yield* Expression;
   yield* expression.noticed(moment).pipe(Effect.timeoutOption(NOTICE_TIMEOUT));
 });
@@ -227,8 +229,7 @@ const notice = Effect.fn('notice')(function* (moment: Moment) {
 // Something the agent did, and a chance to show what waits.
 export const observed = Effect.fn('observed')(function* (activity: Activity) {
   const { show } = yield* ProxyConfig;
-  const store = yield* SessionStore;
-  if (yield* store.isStowed) return;
+  if (yield* isQuiet) return;
   if (activity.kind === 'tool') yield* notice({ kind: 'tool', name: activity.name });
   if (admits(show, activity)) {
     const source = yield* ActivitySource;
@@ -247,8 +248,7 @@ const isSameText = (item: Activity | undefined, text: string) => item?.kind === 
 // Once the reply is on the resident, the resident reacts to it (see Expression).
 export const turnEnded = Effect.fn('turnEnded')(function* (finalText: string | null | undefined) {
   const final = finalText?.trim();
-  // Not to a resident the reply found put away.
-  if ((yield* showTurnEnd(final || undefined)) && final && !(yield* (yield* SessionStore).isStowed)) {
+  if ((yield* showTurnEnd(final || undefined)) && final) {
     const expression = yield* Expression;
     yield* expression.replied(final);
   }
@@ -261,7 +261,7 @@ const showTurnEnd = Effect.fn('showTurnEnd')(function* (final: string | undefine
   const { show } = yield* ProxyConfig;
   const store = yield* SessionStore;
   const expression = yield* Expression;
-  if (yield* store.isStowed) return false;
+  if (yield* isQuiet) return false;
   const seen = final ? fingerprint(final) : undefined;
   const limit = yield* maxChars;
   const session = yield* CurrentSession;
@@ -279,9 +279,9 @@ const showTurnEnd = Effect.fn('showTurnEnd')(function* (final: string | undefine
   const showReply = Effect.gen(function* () {
     if (!final || !show.reply || replyShown) return true;
     const sent = yield* send(clip(final, limit), { requestID: replyRequest, still: expression.movesForReply });
-    if (!sent) return false;
+    if (sent === 'failed') return false;
     replyShown = true;
-    onResident = true;
+    onResident = sent === 'sent';
     yield* store.setShown({ ...(yield* store.shown), said: seen });
     return true;
   });
@@ -354,7 +354,7 @@ export const askPermission = Effect.fn('askPermission')(function* (request: {
 }) {
   const config = yield* ProxyConfig;
   const store = yield* SessionStore;
-  if (!config.permissionWaitMs || (yield* store.isStowed)) return null;
+  if (!config.permissionWaitMs || (yield* isQuiet)) return null;
   const session = yield* CurrentSession;
   const desk = yield* Desk;
   const s = strings(config.language);
@@ -475,7 +475,7 @@ export const takeUserMessages = Effect.fn('takeUserMessages')(function* (
 ): Effect.fn.Return<ReadonlyArray<Relayed>, never, CurrentSession | SessionStore | Desk | Receiver> {
   const session = yield* CurrentSession;
   const store = yield* SessionStore;
-  if (yield* store.isStowed) return [];
+  if (yield* isQuiet) return [];
   const desk = yield* Desk;
   const lookup = desk
     .unread(session)
@@ -532,39 +532,29 @@ export const waitForUser = Effect.fn('waitForUser')(function* <R = never>(
 
 const DESK_CHECK_MS = 30_000;
 
-// True when the bound resident is currently reachable and on the desk (without creating
-// or summoning one). A stowed resident is remembered and its receiver stopped so the
-// session stays quiet.
+// True when the resident is on the desk now. Only looks, and remembers nothing: it may be
+// asked after the session's end, when asking to have the resident would bring it back.
 export const residentOnDesk = Effect.fn('residentOnDesk')(function* (): Effect.fn.Return<
   boolean,
   never,
-  CurrentSession | SessionStore | Desk | Receiver
+  CurrentSession | SessionStore | Desk
 > {
+  if (yield* isQuiet) return false;
   const session = yield* CurrentSession;
-  const store = yield* SessionStore;
-  if (yield* store.isStowed) return false;
   const desk = yield* Desk;
-  const state = yield* desk
-    .ensure(session)
+  return yield* desk
+    .isOnDesk(session.selector)
     .pipe(
       Effect.catchTag('DeskError', (error) =>
-        Effect.logInfo(`${session.selector} check ${error.summary}`).pipe(Effect.as(null)),
+        Effect.logInfo(`${session.selector} check ${error.summary}`).pipe(Effect.as(false)),
       ),
     );
-  if (state === 'stowed') {
-    const receiver = yield* Receiver;
-    yield* Effect.logInfo(`${session.selector} stowed on desk`);
-    yield* store.markStowed;
-    yield* receiver.stop;
-    return false;
-  }
-  return state === 'onDesk';
 });
 
-// Ends once the resident is stowed, unbound, or the desk is no longer reachable.
+// Ends once the resident has left the desk, or the desk is no longer reachable.
 export const residentDisconnected = Effect.fn('residentDisconnected')(function* (
   checkEveryMs: number = DESK_CHECK_MS,
-): Effect.fn.Return<void, never, CurrentSession | SessionStore | Desk | Receiver> {
+): Effect.fn.Return<void, never, CurrentSession | SessionStore | Desk> {
   const interval = Math.max(10, checkEveryMs);
   for (;;) {
     yield* Effect.sleep(interval);
@@ -579,19 +569,18 @@ export class DeliveryGone extends Schema.TaggedError<DeliveryGone>()('DeliveryGo
 }) {}
 
 // Hands every batch the user writes to `deliver`, until interrupted, the resident
-// is put away, or `deliver` reports `DeliveryGone`. What was read is gone from the
+// is put away, the session ends, or `deliver` reports `DeliveryGone`. What was read is gone from the
 // inbox, so a batch the host temporarily refuses is kept and tried again, and the
 // user is told once. A wait that ends at once (not bound, Pixling refusing) backs
 // off instead of spinning.
 export const relay = <E, R>(deliver: (texts: ReadonlyArray<Relayed>) => Effect.Effect<void, E, R>) =>
   Effect.gen(function* () {
     const session = yield* CurrentSession;
-    const store = yield* SessionStore;
     const config = yield* ProxyConfig;
     const desk = yield* Desk;
     let backoff = RELAY_BACKOFF_MS;
     let undelivered: ReadonlyArray<Relayed> = [];
-    while (!(yield* store.isStowed)) {
+    while (!(yield* isQuiet)) {
       const started = yield* Clock.currentTimeMillis;
       const fresh = undelivered.length ? yield* takeUserMessages() : yield* waitForUser(RELAY_WAIT_MS);
       const texts = [...undelivered, ...fresh];

@@ -2549,6 +2549,9 @@
  "resident.stow": {
   "additionalProperties": false,
   "properties": {
+   "rest": {
+    "type": "boolean"
+   },
    "to": {
     "type": "string"
    }

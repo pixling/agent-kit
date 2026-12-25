@@ -106,7 +106,7 @@ function canonicalArgv(op, input) {
     case 'resident.describe':
       return ['resident', 'describe', '--to', String(p.to ?? '')];
     case 'resident.stow':
-      return ['resident', 'stow', '--to', String(p.to ?? '')];
+      return ['resident', 'stow', '--to', String(p.to ?? ''), ...(p.rest ? ['--rest'] : [])];
     case 'resident.emote':
       return [
         'resident',

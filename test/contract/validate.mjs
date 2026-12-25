@@ -65,6 +65,8 @@ const authorOf = (author) =>
 
 /** @type {Record<string, (args: any) => Refusal | null>} */
 const WORDED = {
+  'resident.stow': ({ to, rest }) =>
+    rest && !/^client:[^/]+\/./.test(to) ? { field: 'to', problem: '`rest` is for a `client:` resident' } : null,
   'message.send': (args) => text('text', args.text, TEXT) ?? authorOf(args.author),
   'question.ask': (args) => {
     const labels = args.choices.map((/** @type {{ label: string }} */ { label }, /** @type {number} */ at) =>

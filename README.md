@@ -60,7 +60,7 @@ variables):
 | `show` | see below | What shows on the resident, and how often |
 | `permissionWaitMs` | `60000` | How long a permission question waits on the resident before the host asks as usual. `0` turns it off. Hooks are cut at about 85 seconds, so more than that does not help on Claude Code and Codex |
 | `receive` | `true` | Let you type to the resident and relay it to the agent |
-| `stowOnExit` | `true` | Automatically put the session's resident away (stow, never delete from your zukan) when the session ends or its host process exits or is force-killed. Idle timeouts, compaction, `pi /reload`, and `unattended` runs do not stow it. In T3 Code it stays until T3 Code quits. Environment: `PIXLING_PROXY_STOW_ON_EXIT=0` |
+| `stowOnExit` | `true` | Take the session's resident off the desk when the session ends or its host process exits or is force-killed. It comes back when you resume the session. Idle timeouts, compaction, `pi /reload`, and `unattended` runs leave it on the desk. In T3 Code it stays until T3 Code quits. Environment: `PIXLING_PROXY_STOW_ON_EXIT=0` |
 | `unattended` | `false` | Also bind a resident in non-interactive runs (`claude -p`, SDK workers, `codex exec`, `pi -p`, `agy -p`). Off, so workers started by an agent do not fill the desk. Environment: `PIXLING_PROXY_UNATTENDED=1` |
 | `language` | from `LC_ALL`, `LC_MESSAGES` or `LANG` | `en`, `ja`, `zh-Hant` or `ko`, for the permission question |
 | `turnEndWaitMs` | `0` (Antigravity: 59 min) | Codex and Antigravity: hold each turn open this long for your answer on the resident (`0` turns waiting off). Limits: 600 s on Codex (`Stop`), 59 min under the 3600 s hook timeout on Antigravity (`PostInvocation`) |
@@ -69,10 +69,13 @@ variables):
 
 A value that does not fit (`"permissionWaitMs": "soon"`) keeps its default.
 
-With `stowOnExit` on (the default), a session's resident is put away automatically
-when its session ends or its host exits. Stowing removes that placed copy, including
-its group memberships and links. Resuming the same session ID leaves it stowed.
-Set `stowOnExit` to `false` before starting to keep the copy and its links.
+With `stowOnExit` on (the default), a session's resident leaves the desk when its
+session ends or its host exits, and rests. Resume the same session, or prompt in it
+again, and the same resident returns: its place, size, look, groups and conversation
+are as they were, but links to other residents are not kept. At most 64 residents
+rest at a time; beyond that the one that has rested longest is let go, and its session
+gets a new one. A resident you put away yourself stays away, also when you resume. Set
+`stowOnExit` to `false` before starting to keep residents on the desk, with their links.
 
 ### Reactions and voice
 
@@ -138,6 +141,9 @@ What each host has to show:
   disagree on what a request looks like. Update both. When what the app refuses is giving
   the session its resident (`resident.ensure` or `zukan.list`), there is no resident to
   say so: it is only in the log.
+- Residents stay on the desk after their sessions end, and the log has
+  `desk resident.stow refused invalidArguments`: this Pixling is from before residents
+  could rest. Update it.
 - `unsupported` in the log: the `pixling` CLI it names is older than this plugin can use.
   Update Pixling, or point `PIXLING_CLI` at the right one.
 - Message text and permission card details travel to the `pixling` CLI over stdin

@@ -154,10 +154,24 @@ describe('what a session remembers', () => {
     const { dir } = inFreshCache();
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ bound: true, stowed: true, since: 9 }));
-    expect(await store((s) => s.isStowed)).toBe(true);
+    // An exit wrote it as well as the person's stow: the desk is asked once more.
+    expect(await store((s) => s.isStowed)).toBe(false);
+    expect(await store((s) => s.isEnded)).toBe(true);
+    await store((s) => s.setEnded(false));
+    expect(await store((s) => s.isEnded)).toBe(false);
     expect(await store((s) => s.since)).toBe(9);
     await store((s) => s.setSince(10));
     expect(await store((s) => s.since)).toBe(10);
+  });
+
+  test('an end is over once the session goes on, and a stow stays', async () => {
+    inFreshCache();
+    await store((s) => s.setEnded(true));
+    expect(await store((s) => s.isEnded)).toBe(true);
+    await store((s) => s.markStowed);
+    await store((s) => s.setEnded(false));
+    expect(await store((s) => s.isEnded)).toBe(false);
+    expect(await store((s) => s.isStowed)).toBe(true);
   });
 
   test('is readable by this user only', async () => {

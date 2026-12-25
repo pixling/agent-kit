@@ -14,7 +14,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Clock, Effect, Layer, ManagedRuntime } from 'effect';
-import { stowResident } from '../core/Conversation.ts';
+import { restResident } from '../core/Conversation.ts';
 import { ProxyConfig } from '../core/services.ts';
 import { cliPath } from '../pixling/cli.ts';
 import { Desk, type HoldEnd } from '../pixling/Desk.ts';
@@ -120,18 +120,11 @@ const runHub = (): void => {
     const program = withReceiverLock(
       entry,
       Effect.gen(function* () {
+        // Registered again since: the session went on, and keeps its resident.
         const current = currentReceiver(entry);
-        if (
-          !current ||
-          current.hostPid !== entry.hostPid ||
-          current.hostStartedAt !== entry.hostStartedAt ||
-          current.registeredAt !== entry.registeredAt ||
-          current.ownerId !== entry.ownerId ||
-          current.retryStow !== entry.retryStow
-        )
-          return;
+        if (current?.hostPid !== entry.hostPid || current.registeredAt !== entry.registeredAt) return;
         yield* removeHubEntry(entry.namespace, entry.key);
-        yield* stowResident({ requireBound: false }).pipe(Effect.timeoutOption(STOW_TIMEOUT));
+        yield* restResident().pipe(Effect.timeoutOption(STOW_TIMEOUT));
       }),
     ).pipe(Effect.provide(sessionFiles({ namespace: entry.namespace, key: entry.key, author: '' })), Effect.ignore);
     void getStowRuntime()
@@ -508,7 +501,7 @@ const runSingleSession = (namespace: string, key: string, hostPidArg: string | u
     );
     const config = yield* ProxyConfig;
     if (outcome === 'hostGone' && hostPid > 0 && config.stowOnExit) {
-      yield* stowResident({ requireBound: false }).pipe(Effect.timeoutOption(STOW_TIMEOUT));
+      yield* restResident().pipe(Effect.timeoutOption(STOW_TIMEOUT));
     }
   }).pipe(
     Effect.ensuring(SessionLocks.use((locks) => locks.unlock(RECEIVER.lock))),

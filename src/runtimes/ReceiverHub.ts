@@ -11,7 +11,10 @@ import { cacheBase, deskLocks, lastActive } from './SessionFiles.ts';
 const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
 
-export const HUB_LOCK = 'receiver-hub';
+export const HUB_LOCK = 'receiver-hub-2';
+// The hub of versions up to 0.1.51, which put a resident away for good when its host
+// was gone. It runs for as long as any session does, so the new one replaces it.
+export const OLD_HUB_LOCK = 'receiver-hub';
 export const RECEIVER_HUB_DIR = '.receiver-hub';
 export const FORWARDER_HUB_LOCK = 'codex-forwarder-hub';
 export const FORWARDER_HUB_DIR = '.codex-forwarder-hub';

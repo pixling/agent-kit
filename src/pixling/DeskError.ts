@@ -42,6 +42,16 @@ export class DeskError extends Schema.TaggedError<DeskError>()('DeskError', {
     return this.code === 'clientKeyConflict' || this.detail === 'clientKeyConflict';
   }
 
+  // The desk knows no such pair: never bound, or dropped to make room for others.
+  get needsAsset(): boolean {
+    return this.reason === 'refused' && this.detail === 'creationRequiresAsset';
+  }
+
+  // The resident named is not on the desk.
+  get offDesk(): boolean {
+    return this.reason === 'refused' && this.code === 'targetNotFound';
+  }
+
   // For the log: never a message body. A CLI that could not be started names the
   // error code and the path tried (a stale PIXLING_CLI in a long-lived host otherwise
   // shows only as "unreachable"); the cause's own words are left out, as they can

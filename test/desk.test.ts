@@ -168,17 +168,40 @@ it.live('reuses one pixling rpc worker across calls and keeps message text out o
   ),
 );
 
-it.live('stows a resident through resident.stow over rpc', () =>
+it.live('a resident whose session ended rests: it is never put away for good', () =>
   withFakeDesk(
     { 'resident stow': { exit: 0, result: { stowed: { selector: 'No.1#1' }, remainingOnDesk: 0 } } },
     (rpcLog) =>
       Effect.gen(function* () {
         const desk = yield* Desk;
-        yield* desk.stow('client:test/k1');
+        yield* desk.rest('client:test/k1');
         const records = readRpcLog(rpcLog);
         assert.strictEqual(records.length, 1);
         assert.strictEqual(records[0].req.op, 'resident.stow');
-        assert.deepStrictEqual(records[0].req.args, { to: 'client:test/k1' });
+        assert.deepStrictEqual(records[0].req.args, { to: 'client:test/k1', rest: true });
+      }),
+  ),
+);
+
+it.live('looks whether a resident is on the desk without asking to have it', () =>
+  withFakeDesk(
+    {
+      'resident describe': [
+        { result: {} },
+        { error: { code: 'targetNotFound' } },
+        { error: { code: 'unavailable', detail: 'restarting' } },
+      ],
+    },
+    (rpcLog) =>
+      Effect.gen(function* () {
+        const desk = yield* Desk;
+        assert.isTrue(yield* desk.isOnDesk('client:test/k1'));
+        assert.isFalse(yield* desk.isOnDesk('client:test/k1'));
+        assert.strictEqual((yield* desk.isOnDesk('client:test/k1').pipe(Effect.flip)).code, 'unavailable');
+        assert.deepStrictEqual(
+          readRpcLog(rpcLog).map((r) => r.req.op),
+          ['resident.describe', 'resident.describe', 'resident.describe'],
+        );
       }),
   ),
 );

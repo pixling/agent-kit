@@ -23,8 +23,12 @@ export class SessionStore extends Context.Service<
   {
     readonly isBound: Effect.Effect<boolean>;
     readonly markBound: Effect.Effect<void>;
+    // The desk said the resident was put away: final, never asked about again.
     readonly isStowed: Effect.Effect<boolean>;
     readonly markStowed: Effect.Effect<void>;
+    // The session ended and its resident rests. It is over once the session goes on.
+    readonly isEnded: Effect.Effect<boolean>;
+    setEnded(ended: boolean): Effect.Effect<void>;
     readonly since: Effect.Effect<number>;
     setSince(sequence: number): Effect.Effect<void>;
     // True for exactly one caller per inbox entry, across processes.

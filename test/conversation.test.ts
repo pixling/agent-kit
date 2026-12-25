@@ -9,7 +9,8 @@ import {
   observed,
   relay,
   showPending,
-  stowResident,
+  residentOnDesk,
+  restResident,
   takeUserMessages,
   noticeTurn,
   turnEnded,
@@ -39,7 +40,10 @@ interface Scenario {
   readonly outcomes?: ReadonlyArray<string>;
   readonly entries?: Record<string, InboxEntry | 'unreadable' | 'hanging'>;
   readonly unavailable?: boolean;
-  readonly ensure?: ReadonlyArray<ResidentState | 'refused'>;
+  // `dropped`: the desk no longer knows the pair.
+  readonly ensure?: ReadonlyArray<ResidentState | 'refused' | 'dropped'>;
+  // What a look finds.
+  readonly onDesk?: boolean;
   // `gone`: the desk has no such question left.
   readonly questions?: ReadonlyArray<Question | 'gone'>;
   readonly onCancel?: Question;
@@ -50,7 +54,7 @@ interface Scenario {
   readonly expressive?: boolean;
   // The session's resident was bound before.
   readonly bound?: boolean;
-  readonly stowRefused?: string;
+  readonly restRefused?: string;
 }
 
 const unreachable = (operation: string) => Effect.fail(new DeskError({ operation, reason: 'unreachable' }));
@@ -73,7 +77,8 @@ const harness = ({
   waits = [],
   expressive = false,
   bound = false,
-  stowRefused,
+  restRefused,
+  onDesk = true,
 }: Scenario) => {
   const ensure = [...ensureScript];
   const question = [...questions];
@@ -94,7 +99,9 @@ const harness = ({
     unclaimed: [] as string[],
     read: [] as string[],
     stowed: false,
-    stowedSelectors: [] as string[],
+    ended: false,
+    rested: [] as string[],
+    looks: 0,
     since: 2,
     receiverStopped: false,
     reactedTo: [] as string[],
@@ -121,6 +128,8 @@ const harness = ({
         markBound: Effect.void,
         isStowed: Effect.sync(() => seen.stowed),
         markStowed: Effect.sync(() => void (seen.stowed = true)),
+        isEnded: Effect.sync(() => seen.ended),
+        setEnded: (ended) => Effect.sync(() => void (seen.ended = ended)),
         since: Effect.sync(() => seen.since),
         setSince: (since) => Effect.sync(() => void (seen.since = since)),
         claim: (id) => Effect.sync(() => !claimed.has(id) && !!claimed.add(id)),
@@ -167,17 +176,28 @@ const harness = ({
                 const next = ensure.shift()!;
                 seen.ensured.push(resident?.assetID ?? 'lookup');
                 if (resident) seen.initial.push(resident.initial);
+                if (next === 'dropped') {
+                  return Effect.fail(
+                    new DeskError({
+                      operation: 'ensure',
+                      reason: 'refused',
+                      code: 'rejected',
+                      detail: 'creationRequiresAsset',
+                    }),
+                  );
+                }
                 return next === 'refused' ? refused('ensure', 'rejected') : Effect.succeed(next);
               })
             : unreachable('ensure'),
-        stow: (to) =>
+        rest: (to) =>
           unavailable
-            ? unreachable('stow')
-            : stowRefused
-              ? refused('stow', stowRefused)
+            ? unreachable('rest')
+            : restRefused
+              ? refused('rest', restRefused)
               : Effect.sync(() => {
-                  seen.stowedSelectors.push(to);
+                  seen.rested.push(to);
                 }),
+        isOnDesk: () => (unavailable ? unreachable('look') : Effect.sync(() => (seen.looks++, onDesk))),
         residents: () => unreachable('zukan'),
         sequence: () => unreachable('sequence'),
         savedSequences: () => unreachable('sequence list'),
@@ -398,7 +418,7 @@ describe('turnEnded', () => {
   });
 
   it.effect('off the desk with no window is not put away, and it keeps talking', () => {
-    const { seen, layer } = harness({ outcomes: ['notOnDesk'], ensure: ['onDesk', 'onDesk'] });
+    const { seen, layer } = harness({ outcomes: ['notOnDesk'] });
     return Effect.gen(function* () {
       yield* turnEnded('first');
       yield* turnEnded('second');
@@ -407,13 +427,13 @@ describe('turnEnded', () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect('stays quiet once the user put the resident away', () => {
-    const { seen, layer } = harness({ outcomes: ['notOnDesk'], ensure: ['stowed'] });
+  it.effect('a reply that finds the resident gone only looks: asking to have it could bring it back', () => {
+    const { seen, layer } = harness({ outcomes: ['notOnDesk'], onDesk: false, ensure: ['onDesk'] });
     return Effect.gen(function* () {
       yield* turnEnded('first');
-      yield* turnEnded('second');
-      assert.isTrue(seen.stowed);
-      assert.deepStrictEqual(seen.sent, ['first']);
+      assert.strictEqual(seen.looks, 1);
+      assert.deepStrictEqual(seen.ensured, []);
+      assert.isFalse(seen.stowed, 'only the answer to asking for it says it was put away');
     }).pipe(Effect.provide(layer));
   });
 
@@ -458,7 +478,7 @@ describe('turnEnded, with an Expression that moves for the reply', () => {
 
   it.effect('does not react once the resident is put away, nor with replies off', () => {
     const off = harness({ expressive: true, show: { reply: false } });
-    const stowed = harness({ expressive: true, outcomes: ['notOnDesk'], ensure: ['stowed'] });
+    const stowed = harness({ expressive: true, outcomes: ['notOnDesk'], onDesk: false });
     return Effect.gen(function* () {
       yield* turnEnded('first').pipe(Effect.provide(off.layer));
       yield* turnEnded('first').pipe(Effect.provide(stowed.layer));
@@ -628,6 +648,32 @@ describe('ensureResident', () => {
     return Effect.gen(function* () {
       assert.strictEqual(yield* ensureResident(), 'stowed');
       assert.isTrue(seen.stowed);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect('a bound session is looked up, and gets its art chosen again when the desk dropped it', () => {
+    const known = harness({ bound: true, ensure: ['onDesk'] });
+    const dropped = harness({ bound: true, ensure: ['dropped', 'onDesk'] });
+    return Effect.gen(function* () {
+      assert.strictEqual(yield* ensureResident().pipe(Effect.provide(known.layer)), 'onDesk');
+      assert.deepStrictEqual(known.seen.ensured, ['lookup']);
+      assert.strictEqual(yield* ensureResident().pipe(Effect.provide(dropped.layer)), 'onDesk');
+      assert.deepStrictEqual(dropped.seen.ensured, ['lookup', 'No.1']);
+    });
+  });
+
+  it.effect('waits for a resident that cannot be listed yet only when told to', () => {
+    const { seen, layer } = harness({ bound: true, ensure: ['appearing', 'onDesk'] });
+    return Effect.gen(function* () {
+      assert.isNull(yield* ensureResident());
+      assert.deepStrictEqual(seen.ensured, ['lookup']);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.live('a session that begins waits for it', () => {
+    const { layer } = harness({ bound: true, ensure: ['appearing', 'onDesk'] });
+    return Effect.gen(function* () {
+      assert.strictEqual(yield* ensureResident({ patient: true }), 'onDesk');
     }).pipe(Effect.provide(layer));
   });
 
@@ -860,36 +906,53 @@ describe('relay, when the host does not take a message', () => {
   );
 });
 
-describe('stowResident', () => {
-  it.effect('stows a bound resident and marks it stowed', () => {
+describe('restResident', () => {
+  it.effect('rests the resident: the session ended, and nobody put it away', () => {
     const { seen, layer } = harness({ bound: true });
     return Effect.gen(function* () {
-      assert.isTrue(yield* stowResident());
-      assert.deepStrictEqual(seen.stowedSelectors, ['client:test/k']);
-      assert.isTrue(seen.stowed);
+      assert.isTrue(yield* restResident());
+      assert.deepStrictEqual(seen.rested, ['client:test/k']);
+      assert.isTrue(seen.ended);
+      assert.isFalse(seen.stowed);
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect('skips an unbound resident unless requireBound is false', () => {
-    const { seen, layer } = harness({ bound: false });
+  it.effect('leaves a resident the person put away as it is', () => {
+    const { seen, layer } = harness({ bound: true });
+    seen.stowed = true;
     return Effect.gen(function* () {
-      assert.isFalse(yield* stowResident());
-      assert.deepStrictEqual(seen.stowedSelectors, []);
-      assert.isTrue(yield* stowResident({ requireBound: false }));
-      assert.deepStrictEqual(seen.stowedSelectors, ['client:test/k']);
-      assert.isTrue(seen.stowed);
+      assert.isTrue(yield* restResident());
+      assert.deepStrictEqual(seen.rested, []);
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect('treats targetNotFound as already off desk and keeps unreachable unstowed', () => {
-    const gone = harness({ bound: true, stowRefused: 'targetNotFound' });
+  it.effect('is done when the resident is off the desk already, and not when the desk was not told', () => {
+    const gone = harness({ bound: true, restRefused: 'targetNotFound' });
     const down = harness({ bound: true, unavailable: true });
     return Effect.gen(function* () {
-      assert.isTrue(yield* stowResident().pipe(Effect.provide(gone.layer)));
-      assert.isTrue(gone.seen.stowed);
-      assert.isFalse(yield* stowResident().pipe(Effect.provide(down.layer)));
-      assert.isFalse(down.seen.stowed);
+      assert.isTrue(yield* restResident().pipe(Effect.provide(gone.layer)));
+      assert.isFalse(yield* restResident().pipe(Effect.provide(down.layer)));
+      assert.isTrue(down.seen.ended, 'the session ended all the same');
     });
+  });
+
+  it.effect('after the end nothing is said, asked or read, and the desk is not even looked at', () => {
+    const { seen, layer } = harness({
+      bound: true,
+      expressive: true,
+      ensure: ['onDesk'],
+      entries: { a: { kind: 'message', text: 'hello' } },
+    });
+    return Effect.gen(function* () {
+      yield* restResident();
+      yield* turnEnded('late');
+      yield* observed({ kind: 'tool', name: 'Bash' });
+      assert.isNull(yield* askPermission({ tool: 'Bash', input: {} }));
+      assert.deepStrictEqual(yield* takeUserMessages(), []);
+      assert.isFalse(yield* residentOnDesk());
+      assert.deepStrictEqual([seen.sent, seen.noticed, seen.read, seen.ensured], [[], [], [], []]);
+      assert.deepStrictEqual([seen.asked, seen.looks], [0, 0]);
+    }).pipe(Effect.provide(layer));
   });
 });
 

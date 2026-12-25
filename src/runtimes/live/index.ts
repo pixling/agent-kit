@@ -12,7 +12,7 @@ import {
   observed,
   relay,
   showPending,
-  stowResident,
+  restResident,
   turnEnded,
 } from '../../core/Conversation.ts';
 import { loadConfig } from '../../core/config.ts';
@@ -42,7 +42,7 @@ class Listener extends Context.Service<Listener, { listen(ownerId: string): Effe
 
 // Activities kept waiting, the newest ones, should nothing get them to the resident.
 const WAITING_MAX = 200;
-// Never hold up host shutdown for long when stowing a resident on exit.
+// Never hold up host shutdown for long when the resident leaves on exit.
 const STOW_ON_EXIT_TIMEOUT = '2 seconds';
 
 // A host tells what happens as it happens, so what waits is held here. A permission
@@ -148,7 +148,7 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
   const open = new Map<string, Promise<void>>();
   // Sessions started with `listen: true` (interactive, not one-shot `unattended` runs).
   const listening = new Set<string>();
-  // Interactive sessions closed on idle timeout: still stowed if the host later closes
+  // Interactive sessions closed on idle timeout: they still end if the host later closes
   // or deletes them explicitly.
   const idleClosed = new Set<string>();
   // Sessions that found no Pixling. Their next start tries again, since Pixling may
@@ -233,7 +233,7 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
               session,
               Effect.suspend(() => {
                 const owner = currentReceiver(session)?.ownerId;
-                return owner && owner !== ownerId ? Effect.succeed(true) : stowResident();
+                return owner && owner !== ownerId ? Effect.succeed(true) : restResident();
               }),
             ),
           ).pipe(Effect.timeoutOrElse({ duration: STOW_ON_EXIT_TIMEOUT, orElse: () => Effect.succeed(false) })),
@@ -286,7 +286,9 @@ export const makeLive = (host: LiveHost, extension: SessionExtension = Layer.emp
           const watch = listen && (config.receive || config.stowOnExit);
           if (watch)
             yield* daemons.start(RECEIVER, { hostPid: process.pid, detached: false, watchOnly: 'binding', ownerId });
-          const state = yield* ensureResident();
+          // After registering, which cancels a rest still due from the host before.
+          yield* (yield* SessionStore).setEnded(false);
+          const state = yield* ensureResident({ patient: true });
           if (watch && state !== 'onDesk') yield* daemons.stop(RECEIVER, ownerId);
           retrying.delete(id);
           if (state === null) unreached.add(id);

@@ -21,7 +21,10 @@ const FORGET_EVERY_MS = 24 * 3600 * 1000;
 
 interface State {
   bound?: boolean;
-  stowed?: boolean;
+  // `true` is what versions up to 0.1.51 wrote, also when the session merely ended: it
+  // counts as ended, so the desk is asked once more.
+  stowed?: boolean | 'byDesk';
+  ended?: boolean;
   since?: number;
   shown?: Shown;
   transcript?: Cursor;
@@ -232,8 +235,14 @@ const makeStore = (dir: string) => {
     store: SessionStore.of({
       isBound: total('isBound', false, () => read('bound') === true),
       markBound: total('markBound', undefined, () => write('bound', true)),
-      isStowed: total('isStowed', false, () => read('stowed') === true),
-      markStowed: total('markStowed', undefined, () => write('stowed', true)),
+      isStowed: total('isStowed', false, () => read('stowed') === 'byDesk'),
+      markStowed: total('markStowed', undefined, () => write('stowed', 'byDesk')),
+      isEnded: total('isEnded', false, () => read('ended') === true || read('stowed') === true),
+      setEnded: (ended) =>
+        total('setEnded', undefined, () => {
+          if ((read('ended') === true) !== ended) write('ended', ended);
+          if (!ended && read('stowed') === true) write('stowed', false);
+        }),
       since: total('since', 0, () => read('since') ?? 0),
       setSince: (since) => total('setSince', undefined, () => write('since', since)),
       claim: (messageID) => total('claim', false, () => claim(messageID)),
