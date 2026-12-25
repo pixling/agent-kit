@@ -26,7 +26,7 @@ import { PROMPT_OPTIONAL_SECONDS } from './budgets.ts';
 import { currentReceiver, withReceiverLock } from '../ReceiverHub.ts';
 import { forgetOldSessions, lastActive, SessionLocks, sessionFiles } from '../SessionFiles.ts';
 import { log } from '../log.ts';
-import { isHostAlive, nodeRuntime } from '../process.ts';
+import { alive, isHostAlive, nodeRuntime } from '../process.ts';
 import { HookHost, type HookInput, type HookOutput, NOTHING } from './HookHost.ts';
 import { lastAssistantText, startReading, transcriptActivities, untilWritten } from './transcript.ts';
 
@@ -35,6 +35,9 @@ const WAIT_MS = 6 * 3600 * 1000 - 60_000;
 // Marks a reply already flushed and reacted to in `post-invocation`, so the trailing
 // `stop` event does not show or react to it a second time.
 const STEP_ENDED_MEMO = 'step-ended';
+
+// The host process the waiter answers to, for hosts an app restarts (`appPid`).
+const WAITER_HOST_MEMO = 'waiter-host';
 
 const clearStepEnded = Effect.gen(function* () {
   const store = yield* SessionStore;
@@ -213,17 +216,27 @@ const wait = Effect.fn('hook.wait')(function* (input: HookInput, unattended: boo
   const store = yield* SessionStore;
   const locks = yield* SessionLocks;
   const wake = host.wakesFromWait;
+  const pid = (yield* host.pid) ?? 0;
+  if (wake && (yield* host.appPid ?? Effect.succeed(null))) {
+    // The app went on in a new process: the old one's waiter has nobody left to wake. At
+    // a session's start the new process is the one to hear, even if the old still ends.
+    const before = yield* store.memo(WAITER_HOST_MEMO);
+    if (typeof before === 'number' && before !== pid && (input.source || !alive(before))) {
+      yield* locks.stopHolder('waiter');
+    }
+  }
   if (!wake || unattended || !config.receive || (yield* store.isStowed) || !(yield* locks.lock('waiter'))) {
     return NOTHING;
   }
   return yield* Effect.gen(function* () {
+    yield* store.setMemo(WAITER_HOST_MEMO, pid);
     // SessionStart runs its hooks in parallel: bind here too, so waiting never
     // starts on a pair that is not bound yet.
     if ((yield* connect(input, unattended)) !== 'onDesk') return NOTHING;
     // Ends if the host crashes; `inbox wait` itself exits on stowed/notBound and
     // survives Pixling restarts without idle polling.
-    const gone = hostGone((yield* host.pid) ?? 0, lastActive(host.id, input.sessionId));
-    const texts = yield* waitForUser(WAIT_MS, gone);
+    const gone = hostGone(pid, lastActive(host.id, input.sessionId));
+    const texts = yield* waitForUser(WAIT_MS, gone, () => !pid || alive(pid));
     yield* Effect.logInfo(`wait woke texts=${texts.length}`);
     if (!texts.length) return NOTHING;
     yield* turnStarted;
@@ -324,7 +337,12 @@ const sessionEnd = Effect.fn('hook.sessionEnd')(function* (input: HookInput, una
   const appPid = yield* host.appPid ?? Effect.succeed(null);
   // The app resumes this conversation in a new process, and a resident put away could
   // not come back for it. `/clear` is the one end that is final.
-  if (appPid && input.reason !== 'clear') return NOTHING;
+  if (appPid && input.reason !== 'clear') {
+    // Only this process's own waiter: the next one's may be listening already.
+    const store = yield* SessionStore;
+    if ((yield* store.memo(WAITER_HOST_MEMO)) === (yield* host.pid)) yield* locks.stopHolder('waiter');
+    return NOTHING;
+  }
   const pid = appPid ?? (yield* host.pid);
   yield* withReceiverLock(
     session,

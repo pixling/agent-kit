@@ -104,6 +104,8 @@ describe('Claude Code', () => {
     const launched = () => 'claude --output-format stream-json --permission-prompt-tool=stdio --resume=x';
     assert.isTrue(isT3Conversation(t3, launched));
     assert.isFalse(isT3Conversation({ ...t3, T3CODE_THREAD_ID: 'thread:delegated-task:command%3Amcp' }, launched));
+    assert.isFalse(isT3Conversation({ ...t3, T3CODE_THREAD_ID: 'thread:subagent:fe0c' }, launched));
+    assert.isTrue(isT3Conversation({ ...t3, T3CODE_THREAD_ID: 'thread:import:ab12' }, launched));
     assert.isFalse(isT3Conversation({ ...t3, T3CODE_THREAD_ID: undefined }, launched));
     assert.isFalse(isT3Conversation({ ...t3, CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' }, launched));
     // Started inside a conversation: it inherits the environment, not the arguments.

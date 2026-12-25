@@ -1497,6 +1497,104 @@ test('a T3 Code conversation keeps its resident while T3 Code restarts claude', 
   }
 });
 
+test('what the user writes while T3 Code restarts claude reaches the new one, once', async () => {
+  const until = async (what: string, done: () => boolean) => {
+    for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(done(), what);
+  };
+  // `end`: the old claude says it ends. `overlap`: the new one starts first. `crash`: it
+  // is gone without a word, and the message comes before the old waiter notices.
+  const restart = async (how: 'end' | 'overlap' | 'crash') => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-t3-wait-'));
+    const cache = path.join(dir, 'cache');
+    const typed = path.join(dir, 'typed');
+    const log = path.join(dir, 'calls.jsonl');
+    const scenario = path.join(dir, 'scenario.json');
+    const cli = path.join(dir, 'pixling');
+    fs.writeFileSync(
+      cli,
+      `#!/bin/sh\ncase "$*" in *"inbox wait"*) while [ ! -e ${JSON.stringify(typed)} ]; do sleep 0.05; done;; esac\nexec ${JSON.stringify(FAKE)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const notice = { messageID: 'm1', sequence: 3, kind: 'message' };
+    fs.writeFileSync(log, '');
+    fs.writeFileSync(
+      scenario,
+      JSON.stringify({
+        'resident ensure': ENSURED,
+        'inbox receive': { exit: 5, error: { code: 'rejected' } },
+        'inbox wait': { exit: 0, result: { messages: [notice] } },
+        'inbox watch': { exit: 0, result: { messages: [notice] } },
+        'inbox read': { exit: 0, result: { ...notice, text: 'hello again' } },
+      }),
+    );
+    const claude = () =>
+      spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', '--permission-prompt-tool=stdio'], {
+        stdio: 'ignore',
+      });
+    const hosts = [claude(), claude()];
+    const hook = (event: string, host: number, payload: object) => {
+      const child = spawn(process.execPath, [HOOK, 'claude-code', event], {
+        env: {
+          ...process.env,
+          PIXLING_CLI: cli,
+          FAKE_LOG: log,
+          FAKE_SCENARIO: scenario,
+          XDG_CACHE_HOME: cache,
+          XDG_CONFIG_HOME: path.join(dir, 'config'),
+          CLAUDE_CODE_ENTRYPOINT: 't3-code',
+          CLAUDE_CODE_SESSION_ATTENDED: '0',
+          T3CODE_THREAD_ID: '6bbbd17d-e517-4094-8666-ee438bb83f57',
+          CLAUDE_PID: String(hosts[host]!.pid),
+        },
+      });
+      let err = '';
+      child.stderr.on('data', (chunk) => (err += chunk));
+      child.stdin.end(JSON.stringify({ session_id: sid, ...payload }));
+      return new Promise<{ code: number | null; err: string }>((resolve) =>
+        child.on('close', (code) => resolve({ code, err })),
+      );
+    };
+    const waiterOf = (host: number) => () => {
+      try {
+        const memo = path.join(cache, 'pixling-proxy', 'claude-code', sid, 'memo-waiter-host.json');
+        return JSON.parse(fs.readFileSync(memo, 'utf8')) === hosts[host]!.pid;
+      } catch {
+        return false;
+      }
+    };
+    const waits = () => fs.readFileSync(log, 'utf8').includes('"ensure"');
+    try {
+      const old = hook('wait', 0, { source: 'startup' });
+      await until('the first waiter listens', () => waiterOf(0)() && waits());
+      if (how === 'end') await hook('session-end', 0, { reason: 'other' });
+      if (how !== 'overlap') {
+        const gone = new Promise((resolve) => hosts[0]!.on('exit', resolve));
+        hosts[0]!.kill('SIGKILL');
+        await gone;
+      }
+      if (how === 'crash') {
+        fs.writeFileSync(typed, '');
+        assert.notEqual((await old).code, 2, 'nobody is left to wake');
+      }
+      const next = hook('wait', 1, { source: 'resume' });
+      if (how !== 'crash') {
+        await until('the new waiter listens', waiterOf(1));
+        assert.notEqual((await old).code, 2);
+        // A late end of the old process leaves the new waiter alone.
+        await hook('session-end', 0, { reason: 'other' });
+        fs.writeFileSync(typed, '');
+      }
+      const woke = await next;
+      assert.equal(woke.code, 2, how);
+      assert.match(woke.err, /hello again/);
+    } finally {
+      for (const host of hosts) host.kill('SIGKILL');
+    }
+  };
+  await Promise.all([restart('end'), restart('overlap'), restart('crash')]);
+}, 30_000);
+
 test('failed session-end stow gets one bounded retry from the hub', () => {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-retry-'));
   const env = { XDG_CACHE_HOME: cache };

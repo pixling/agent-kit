@@ -514,10 +514,12 @@ export const takeUserMessages = Effect.fn('takeUserMessages')(function* (
 // Blocks until the user writes, `timeoutMs` passes, or `until` completes. Only the
 // blocking wait is raced against `until`: once a message arrives, `takeUserMessages`
 // runs to completion so nothing read from the inbox is dropped. Interrupting ends
-// the wait and its process.
+// the wait and its process. `heard` is asked last: when nobody is left to hand the
+// message to, it stays unread for whoever comes next.
 export const waitForUser = Effect.fn('waitForUser')(function* <R = never>(
   timeoutMs: number,
   until?: Effect.Effect<void, never, R>,
+  heard: () => boolean = () => true,
 ) {
   const session = yield* CurrentSession;
   const store = yield* SessionStore;
@@ -525,7 +527,7 @@ export const waitForUser = Effect.fn('waitForUser')(function* <R = never>(
   const since = yield* store.since;
   const wait = desk.wait(session, { since, timeoutMs }).pipe(Effect.catchTag('DeskError', () => Effect.succeed(false)));
   const arrived = yield* until ? until.pipe(Effect.as(false), Effect.raceFirst(wait)) : wait;
-  return arrived ? yield* takeUserMessages() : [];
+  return arrived && heard() ? yield* takeUserMessages() : [];
 });
 
 const DESK_CHECK_MS = 30_000;

@@ -51,12 +51,13 @@ const claudePid = () => Number(process.env.CLAUDE_PID) || findHostPid();
 
 // T3 Code runs a conversation through the SDK, so Claude Code calls it unattended though
 // a person is there. Not theirs: the threads T3 Code opens for work an agent hands out
-// (`thread:delegated-task:…`), and a `claude -p` started inside a conversation, which
+// (`thread:delegated-task:…`, `thread:subagent:…`; a conversation moved from another
+// machine is `thread:import:…`), and a `claude -p` started inside a conversation, which
 // inherits its environment but has no way to ask for permission.
 export const isT3Conversation = (env: NodeJS.ProcessEnv, command: () => string): boolean =>
   env.CLAUDE_CODE_ENTRYPOINT === 't3-code' &&
   !!env.T3CODE_THREAD_ID &&
-  !env.T3CODE_THREAD_ID.startsWith('thread:') &&
+  !/^thread:(delegated-task|subagent):/.test(env.T3CODE_THREAD_ID) &&
   /\s--permission-prompt-tool[= ]stdio(\s|$)/.test(command());
 
 const inT3Conversation = () => isT3Conversation(process.env, () => commandLine(claudePid()));
