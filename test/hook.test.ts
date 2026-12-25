@@ -1454,6 +1454,49 @@ test('late session-end cannot stow a session resumed by a new host', () => {
   assert.ok(end(process.ppid).calls.some((c) => c[1] === 'stow'));
 });
 
+test('a T3 Code conversation keeps its resident while T3 Code restarts claude', () => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-t3-'));
+  const claude = () =>
+    spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', '--permission-prompt-tool=stdio'], {
+      stdio: 'ignore',
+    });
+  const hosts = [claude(), claude()];
+  const t3 = (event: string, host: number, payload: object = {}, env: Record<string, string> = {}) =>
+    run(
+      'claude-code',
+      event,
+      { session_id: sid, ...payload },
+      { 'resident ensure': ENSURED },
+      {
+        XDG_CACHE_HOME: cache,
+        CLAUDE_CODE_ENTRYPOINT: 't3-code',
+        CLAUDE_CODE_SESSION_ATTENDED: '0',
+        T3CODE_THREAD_ID: '6bbbd17d-e517-4094-8666-ee438bb83f57',
+        CLAUDE_PID: String(hosts[host]!.pid),
+        ...env,
+      },
+    );
+  const stowed = (r: { calls: string[][] }) => r.calls.some((c) => c[0] === 'resident' && c[1] === 'stow');
+  try {
+    const delegated = t3('session-start', 0, {}, { T3CODE_THREAD_ID: 'thread:delegated-task:x' });
+    assert.deepEqual(delegated.calls, []);
+    const started = t3('session-start', 0, { source: 'startup' });
+    assert.match(started.json.hookSpecificOutput.additionalContext, /A Pixling resident is bound/);
+    // The resident follows T3 Code (here the test runner, which started `claude`).
+    const entry = path.join(cache, 'pixling-proxy', '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+    assert.equal(JSON.parse(fs.readFileSync(entry, 'utf8')).hostPid, process.pid);
+    assert.ok(!stowed(t3('session-end', 0, { reason: 'other' })));
+    hosts[0]!.kill();
+    const resumed = t3('session-start', 1, { source: 'resume' });
+    assert.match(resumed.json.hookSpecificOutput.additionalContext, /A Pixling resident is bound/);
+    const reply = t3('stop', 1, { last_assistant_message: 'Back again.' });
+    assert.ok(reply.calls.some((c: string[]) => c[0] === 'message' && c.includes('Back again.')));
+    assert.ok(stowed(t3('session-end', 1, { reason: 'clear' })));
+  } finally {
+    for (const host of hosts) host.kill();
+  }
+});
+
 test('failed session-end stow gets one bounded retry from the hub', () => {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-retry-'));
   const env = { XDG_CACHE_HOME: cache };

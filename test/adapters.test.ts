@@ -17,7 +17,7 @@ import {
   watchUndelivered,
 } from '../src/adapters/antigravity/index.ts';
 import { DEFAULTS } from '../src/core/config.ts';
-import { ClaudeCode } from '../src/adapters/claude-code/index.ts';
+import { ClaudeCode, isT3Conversation } from '../src/adapters/claude-code/index.ts';
 import { Codex, isCodexSubagent, isExecRun } from '../src/adapters/codex/index.ts';
 import { HookHost } from '../src/runtimes/hook/HookHost.ts';
 
@@ -98,6 +98,17 @@ describe('Claude Code', () => {
       }),
     ),
   );
+
+  it('tells a T3 Code conversation from the work an agent hands out there', () => {
+    const t3 = { CLAUDE_CODE_ENTRYPOINT: 't3-code', T3CODE_THREAD_ID: '6bbbd17d-e517-4094-8666-ee438bb83f57' };
+    const launched = () => 'claude --output-format stream-json --permission-prompt-tool=stdio --resume=x';
+    assert.isTrue(isT3Conversation(t3, launched));
+    assert.isFalse(isT3Conversation({ ...t3, T3CODE_THREAD_ID: 'thread:delegated-task:command%3Amcp' }, launched));
+    assert.isFalse(isT3Conversation({ ...t3, T3CODE_THREAD_ID: undefined }, launched));
+    assert.isFalse(isT3Conversation({ ...t3, CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' }, launched));
+    // Started inside a conversation: it inherits the environment, not the arguments.
+    assert.isFalse(isT3Conversation(t3, () => 'claude -p check the logs'));
+  });
 });
 
 describe('Codex', () => {

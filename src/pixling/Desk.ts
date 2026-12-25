@@ -696,7 +696,7 @@ export class Desk extends Context.Service<
           call(
             'sequence.start',
             {
-              schemaVersion: 1,
+              schemaVersion: 2,
               requestID: `proxy-${randomUUID()}`,
               to: run.to,
               ...('steps' in run ? { steps: run.steps } : { name: run.name }),

@@ -4,7 +4,7 @@ import { Effect, Layer, Schema } from 'effect';
 import type { Activity } from '../../core/Activity.ts';
 import type { PermissionAnswer } from '../../core/Conversation.ts';
 import { HookHost, NOTHING } from '../../runtimes/hook/HookHost.ts';
-import { findHostPid } from '../../runtimes/process.ts';
+import { commandLine, findHostPid, parentPid } from '../../runtimes/process.ts';
 
 const Text = Schema.optional(Schema.NullOr(Schema.String));
 
@@ -47,16 +47,32 @@ const decision = (answer: PermissionAnswer) =>
     ? { behavior: 'allow' }
     : { behavior: 'deny', ...(answer.message ? { message: answer.message } : {}) };
 
+const claudePid = () => Number(process.env.CLAUDE_PID) || findHostPid();
+
+// T3 Code runs a conversation through the SDK, so Claude Code calls it unattended though
+// a person is there. Not theirs: the threads T3 Code opens for work an agent hands out
+// (`thread:delegated-task:…`), and a `claude -p` started inside a conversation, which
+// inherits its environment but has no way to ask for permission.
+export const isT3Conversation = (env: NodeJS.ProcessEnv, command: () => string): boolean =>
+  env.CLAUDE_CODE_ENTRYPOINT === 't3-code' &&
+  !!env.T3CODE_THREAD_ID &&
+  !env.T3CODE_THREAD_ID.startsWith('thread:') &&
+  /\s--permission-prompt-tool[= ]stdio(\s|$)/.test(command());
+
+const inT3Conversation = () => isT3Conversation(process.env, () => commandLine(claudePid()));
+
 export const ClaudeCode = Layer.succeed(HookHost)(
   HookHost.of({
     id: 'claude-code',
     author: 'Claude Code',
     // Claude Code names its own pid.
-    pid: Effect.sync(() => Number(process.env.CLAUDE_PID) || findHostPid()),
+    pid: Effect.sync(claudePid),
+    // T3 Code ends and resumes `claude` between turns of one conversation.
+    appPid: Effect.sync(() => (inT3Conversation() ? parentPid(claudePid()) : null)),
     unattended: Effect.sync(
       () =>
         (process.env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk') ||
-        process.env.CLAUDE_CODE_SESSION_ATTENDED === '0',
+        (process.env.CLAUDE_CODE_SESSION_ATTENDED === '0' && !inT3Conversation()),
     ),
     waitsForHooks: false,
     payload: (raw) =>

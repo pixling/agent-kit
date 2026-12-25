@@ -54,7 +54,7 @@ const wantsTools = Effect.gen(function* () {
 const listen = Effect.fn('hook.listen')(function* (input: HookInput, takeover = false) {
   const host = yield* HookHost;
   const daemons = yield* Daemons;
-  const hostPid = yield* host.pid;
+  const hostPid = (yield* host.appPid ?? Effect.succeed(null)) ?? (yield* host.pid);
   const session = yield* CurrentSession;
   return yield* withReceiverLock(
     session,
@@ -321,7 +321,11 @@ const sessionEnd = Effect.fn('hook.sessionEnd')(function* (input: HookInput, una
   yield* Effect.logInfo(`session-end reason=${input.reason ?? ''}`);
   if (unattended) return NOTHING;
   const session = yield* CurrentSession;
-  const pid = yield* host.pid;
+  const appPid = yield* host.appPid ?? Effect.succeed(null);
+  // The app resumes this conversation in a new process, and a resident put away could
+  // not come back for it. `/clear` is the one end that is final.
+  if (appPid && input.reason !== 'clear') return NOTHING;
+  const pid = appPid ?? (yield* host.pid);
   yield* withReceiverLock(
     session,
     Effect.gen(function* () {

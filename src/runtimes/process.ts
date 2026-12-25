@@ -74,6 +74,12 @@ export function commandLine(pid: number | null): string {
   return pid ? ps(pid, 'args=') : '';
 }
 
+// The process that started this one, or null when unknown or gone (launchd has it then).
+export function parentPid(pid: number | null): number | null {
+  const parent = pid ? Number(ps(pid, 'ppid=')) : 0;
+  return parent > 1 ? parent : null;
+}
+
 // The Node.js binary for the proxy's background processes. A host built as one
 // executable (OpenCode is a Bun binary) has its own program as execPath, which
 // cannot run a script.

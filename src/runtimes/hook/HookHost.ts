@@ -39,6 +39,9 @@ export class HookHost extends Context.Service<
     readonly author: string;
     // The host process, which the proxy's daemons follow.
     readonly pid: Effect.Effect<number | null>;
+    // The app that keeps the conversation, for hosts it restarts in the middle of one: the
+    // resident stays until this app is gone, not until the host is. Null: the host itself.
+    readonly appPid?: Effect.Effect<number | null> | undefined;
     // A one-shot run: nobody is there to type.
     readonly unattended: Effect.Effect<boolean>;
     // The host waits for every hook: slow work goes to a detached process.

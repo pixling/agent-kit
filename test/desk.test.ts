@@ -153,7 +153,7 @@ it.live('reuses one pixling rpc worker across calls and keeps message text out o
         assert.isFalse(records.some((r) => r.argv.join(' ').includes('secret bullet')));
         // sequence.start sends the wire-required schemaVersion and requestID.
         assert.strictEqual(records[2].req.op, 'sequence.start');
-        assert.strictEqual(records[2].req.args.schemaVersion, 1);
+        assert.strictEqual(records[2].req.args.schemaVersion, 2);
         assert.isString(records[2].req.args.requestID);
       }),
   ),
