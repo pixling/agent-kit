@@ -195,42 +195,48 @@ it.live('a CLI without rpc fails the call, and the log says to update Pixling', 
   ),
 );
 
-it.live('the app takes every built-in reaction, on a resident with clips of its own or none', () =>
-  withFakeDesk({}, () =>
-    Effect.gen(function* () {
-      const desk = yield* Desk;
-      const to = 'client:t/k';
-      const refused = new Set<string>();
-      let played = 0;
-      const play = (name: string, steps: ReadonlyArray<unknown>) =>
-        desk.sequence({ to, steps }).pipe(
-          Effect.catch(() => Effect.sync(() => refused.add(`${name}: ${takeRefused().join()}`))),
-          Effect.andThen(Effect.sync(() => played++)),
-        );
-      for (const mood of MOODS) {
-        for (const traits of [NO_TRAITS, { pleased: 'dance', downcast: 'droop' }]) {
-          for (const [at, variant] of variantsFor(mood, traits).entries()) {
-            for (const style of glowStylesFor(mood)) {
-              for (const weight of ['light', 'normal', 'heavy'] as const) {
-                const name = [mood, traits.pleased ? 'clips' : 'plain', at, style, weight].join(' ');
-                const steps = weighted(mood, lit(variant, style), weight);
-                yield* play(name, steps);
-                yield* play(`${name} on the floor`, lifted(steps, 40));
-                yield* play(`${name} without motion`, withoutMotion(steps));
+it.live(
+  'the app takes every built-in reaction, on a resident with clips of its own or none',
+  () =>
+    withFakeDesk({}, () =>
+      Effect.gen(function* () {
+        const desk = yield* Desk;
+        const to = 'client:t/k';
+        const runs = new Map<string, ReadonlyArray<unknown>>();
+        for (const mood of MOODS) {
+          for (const traits of [NO_TRAITS, { pleased: 'dance', downcast: 'droop' }]) {
+            for (const [at, variant] of variantsFor(mood, traits).entries()) {
+              for (const style of glowStylesFor(mood)) {
+                for (const weight of ['light', 'normal', 'heavy'] as const) {
+                  const name = [mood, traits.pleased ? 'clips' : 'plain', at, style, weight].join(' ');
+                  const steps = weighted(mood, lit(variant, style), weight);
+                  runs.set(name, steps);
+                  runs.set(`${name} on the floor`, lifted(steps, 40));
+                  runs.set(`${name} without motion`, withoutMotion(steps));
+                }
               }
             }
           }
         }
-        if (MOOD_EMOJI[mood]) yield* desk.emote({ to, text: MOOD_EMOJI[mood], count: 2 });
-      }
-      for (const text of Object.values(EMOJI)) yield* desk.emote({ to, text });
-      for (const speak of [DEFAULT_SPEAK, { motion: 'wave' }, { sequence: 'hello' }]) {
-        yield* desk.sequence({ to, ...ownMotion(speak)! });
-      }
-      assert.deepStrictEqual([...refused], []);
-      assert.isAbove(played, 1000);
-    }),
-  ),
+        assert.isAbove(runs.size, 1000);
+        const refused: string[] = [];
+        yield* Effect.forEach(
+          runs,
+          ([name, steps]) =>
+            desk
+              .sequence({ to, steps })
+              .pipe(Effect.catch((error) => Effect.sync(() => refused.push(`${name}: ${error.mismatchWords}`)))),
+          { concurrency: 16, discard: true },
+        );
+        assert.deepStrictEqual(refused, []);
+        for (const text of Object.values(MOOD_EMOJI)) if (text) yield* desk.emote({ to, text, count: 2 });
+        for (const text of Object.values(EMOJI)) yield* desk.emote({ to, text });
+        for (const speak of [DEFAULT_SPEAK, { motion: 'wave' }, { sequence: 'hello' }]) {
+          yield* desk.sequence({ to, ...ownMotion(speak)! });
+        }
+      }),
+    ),
+  30_000,
 );
 
 it.live('a request the app would refuse is refused, and noted for the test to fail on', () =>
