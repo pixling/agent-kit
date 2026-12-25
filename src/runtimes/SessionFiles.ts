@@ -256,8 +256,11 @@ const makeStore = (dir: string) => {
   };
 };
 
+const makeDeskStore = () => makeStore(path.join(cacheBase(), '.desk'));
 // Locks shared by every session on this Mac, for what only one of them may do at a time.
-export const deskLocks = (): SessionLocks['Service'] => makeStore(path.join(cacheBase(), '.desk')).locks;
+export const deskLocks = (): SessionLocks['Service'] => makeDeskStore().locks;
+// What every session on this Mac remembers together.
+export const deskMemory = (): Pick<SessionStore['Service'], 'memo' | 'setMemo' | 'claim'> => makeDeskStore().store;
 
 // Clears out sessions long gone, at most once a day. Called when a session starts.
 export const forgetOldSessions = total('forgetOldSessions', undefined, () => {

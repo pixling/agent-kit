@@ -4,16 +4,19 @@ import { loadConfig } from '../core/config.ts';
 import { type CurrentSession, ProxyConfig, type SessionStore } from '../core/services.ts';
 import { Desk } from '../pixling/Desk.ts';
 import { log } from './log.ts';
+import { MismatchNotice } from './MismatchNotice.ts';
 import { alive } from './process.ts';
 import type { SessionLocks } from './SessionFiles.ts';
 
 // Writes to the diagnostic log, never to stdout, which belongs to the host.
 export const DiagnosticLog = Logger.layer([Logger.make(({ message }) => log([message].flat().join(' ')))]);
 
+const Settings = Layer.sync(ProxyConfig)(() => ProxyConfig.of(loadConfig()));
+
 export const ProxyBase = Layer.mergeAll(
-  Desk.layer,
+  Desk.layer.pipe(Layer.provide(MismatchNotice), Layer.provide(Settings)),
   DiagnosticLog,
-  Layer.sync(ProxyConfig)(() => ProxyConfig.of(loadConfig())),
+  Settings,
 );
 
 // What a plugin adds to each session, on top of the proxy itself: services the

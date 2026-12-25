@@ -50,6 +50,7 @@ src/runtimes/    How the proxy runs, in no host's terms
   live/            sessions inside a host process, behind a Promise API
   SessionFiles.ts  a session's memory, claims and locks on disk
   Daemons.ts       background processes
+  MismatchNotice.ts    tells the user once when the app refuses a request as malformed
   process.ts, log.ts   processes and the diagnostic log
   base.ts          the desk, the settings and the diagnostic log, as layers
 src/core/        What happens in a conversation, in no host's terms

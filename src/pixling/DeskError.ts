@@ -2,6 +2,8 @@
 import { Schema } from 'effect';
 import { cliPath } from './cli.ts';
 
+const MAX_LOGGED_WORDS = 300;
+
 // Why a call failed. `refused`: the CLI answered with an error of its own (`code`),
 // `unsupported`: the CLI has no `rpc`, so it is older than this proxy can use; and the
 // rest mean no such answer came back. `cause` keeps what happened underneath.
@@ -12,8 +14,26 @@ export class DeskError extends Schema.TaggedError<DeskError>()('DeskError', {
   detail: Schema.optional(Schema.Unknown),
   // What the CLI says about a refusal, in words: its `problem`, `reason` and `hint`.
   explanation: Schema.optional(Schema.String),
+  // The argument the desk turned down, and what is wrong with it.
+  field: Schema.optional(Schema.String),
+  problem: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {
+  // The desk could not read the request at all. That is no passing state: this proxy and
+  // the app disagree on what the operation takes, so one of them is out of date.
+  get mismatch(): boolean {
+    return this.reason === 'refused' && this.code === 'invalidArguments';
+  }
+
+  // For the log, of a mismatch only: the desk then names an argument and the rule it
+  // breaks (`steps[0].turn: must be a number`), and quotes no value a message could be in.
+  // The words of any other refusal are not held to that, so they are not logged.
+  get mismatchWords(): string {
+    if (!this.mismatch) return '';
+    const words = [this.field, this.problem].filter(Boolean).join(': ');
+    return words.replace(/\s+/g, ' ').slice(0, MAX_LOGGED_WORDS);
+  }
+
   // Another process bound this pair first, possibly with another resident.
   get alreadyBound(): boolean {
     return this.code === 'clientKeyConflict' || this.detail === 'clientKeyConflict';

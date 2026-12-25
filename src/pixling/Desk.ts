@@ -6,7 +6,7 @@
 // `inbox receive`) has no rpc form, and is a process of its own.
 import { randomUUID } from 'node:crypto';
 import { NodeServices } from '@effect/platform-node';
-import { Context, type Duration, Effect, Layer, Option, Schema } from 'effect';
+import { Context, type Duration, Effect, Fiber, Layer, Option, Schema } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { cliPath } from './cli.ts';
 import { DeskError } from './DeskError.ts';
@@ -158,6 +158,7 @@ const envelope = <S extends Schema.Constraint>(result: S) =>
           detail: Schema.optional(Schema.Unknown),
           // Words for a person, read only when they are text: a refusal must never fail
           // to decode over them, or its `code` would be lost.
+          field: Schema.optional(Schema.Unknown),
           hint: Schema.optional(Schema.Unknown),
           problem: Schema.optional(Schema.Unknown),
           reason: Schema.optional(Schema.Unknown),
@@ -170,11 +171,17 @@ const envelope = <S extends Schema.Constraint>(result: S) =>
 const flag = (name: string, value: string | number) => `--${name}=${value}`;
 
 const WAIT = 'inbox.wait';
+const SEND = 'message.send';
 const CALL_TIMEOUT: Duration.Input = '15 seconds';
 // A CLI that ignores being asked to stop must not hold its caller, and so the host.
 const FORCE_KILL_AFTER: Duration.Input = '1 second';
+// How long closing the desk waits for a mismatch still being told: less than any host's
+// hook timeout leaves past the event's budget (src/runtimes/hook/budgets.ts).
+const MISMATCH_GRACE: Duration.Input = '400 millis';
 // The CLI ends a wait itself; this only catches one that never comes back.
 const WAIT_MARGIN_MS = 10_000;
+
+const words = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
 
 const decodeEnvelope = <S extends Schema.Decoder<unknown>>(operation: string, line: string, result: S) =>
   Schema.decodeUnknownEffect(envelope(result))(line).pipe(
@@ -188,14 +195,22 @@ const decodeEnvelope = <S extends Schema.Decoder<unknown>>(operation: string, li
               reason: 'refused',
               code: doc.error?.code,
               detail: doc.error?.detail,
+              field: words(doc.error?.field),
+              problem: words(doc.error?.problem),
               explanation:
-                [doc.error?.problem, doc.error?.reason, doc.error?.hint]
-                  .filter((words) => typeof words === 'string' && words)
-                  .join('; ') || undefined,
+                [doc.error?.problem, doc.error?.reason, doc.error?.hint].filter(words).join('; ') || undefined,
             }),
           ),
     ),
   );
+
+// Called when the desk refuses an operation as malformed (DeskError.mismatch), for whoever
+// can tell the user. It runs on its own, so the call it is about never waits for it, with
+// the caller's services in reach. Never called for a refused message: telling is one.
+export const Mismatched = Context.Reference<(error: DeskError, desk: Desk['Service']) => Effect.Effect<void>>(
+  'pixling-proxy/pixling/Mismatched',
+  { defaultValue: () => () => Effect.void },
+);
 
 export class Desk extends Context.Service<
   Desk,
@@ -270,13 +285,19 @@ export class Desk extends Context.Service<
     Desk,
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const mismatched = yield* Mismatched;
+      const telling = new Set<Fiber.Fiber<void>>();
       let worker: RpcWorker | null = null;
 
-      yield* Effect.addFinalizer(() => {
-        const current = worker;
-        worker = null;
-        return current ? current.close() : Effect.void;
-      });
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          yield* Effect.interruptible(Fiber.awaitAll(telling)).pipe(Effect.timeoutOption(MISMATCH_GRACE));
+          yield* Fiber.interruptAll(telling);
+          const current = worker;
+          worker = null;
+          if (current) yield* current.close();
+        }),
+      );
 
       const getWorker = (bin: string): RpcWorker => {
         if (worker && worker.bin === bin && !worker.closed) return worker;
@@ -286,6 +307,20 @@ export class Desk extends Context.Service<
         });
         return worker;
       };
+
+      const answered = <S extends Schema.Decoder<unknown>>(operation: string, line: string, result: S) =>
+        decodeEnvelope(operation, line, result).pipe(
+          Effect.tapError((error) =>
+            Effect.gen(function* () {
+              if (!error.mismatch) return;
+              yield* Effect.logInfo(`desk ${operation} ${error.summary} ${error.mismatchWords}`);
+              if (operation === SEND) return;
+              const fiber = yield* Effect.forkDetach(mismatched(error, desk).pipe(Effect.ignoreCause));
+              telling.add(fiber);
+              fiber.addObserver(() => telling.delete(fiber));
+            }),
+          ),
+        );
 
       // The CLI is looked up each time: a long-lived host may outlive an install.
       const call = <S extends Schema.Decoder<unknown>>(
@@ -304,13 +339,13 @@ export class Desk extends Context.Service<
                   Effect.andThen(Effect.fail(new DeskError({ operation, reason: 'timedOut' }))),
                 ),
             }),
-            Effect.flatMap((line) => decodeEnvelope(operation, line, result)),
+            Effect.flatMap((line) => answered(operation, line, result)),
           );
         });
 
       const inbox = ({ namespace, key }: Pair) => [flag('namespace', namespace), flag('key', key)];
 
-      return Desk.of({
+      const desk: Desk['Service'] = Desk.of({
         ensure: (pair, resident) =>
           call(
             'resident.ensure',
@@ -336,7 +371,7 @@ export class Desk extends Context.Service<
           }),
         send: ({ to, author, text, requestID, still }) =>
           call(
-            'message.send',
+            SEND,
             {
               to,
               author,
@@ -439,7 +474,7 @@ export class Desk extends Context.Service<
               duration: timeoutMs + WAIT_MARGIN_MS,
               orElse: () => Effect.fail(new DeskError({ operation: WAIT, reason: 'timedOut' })),
             }),
-            Effect.flatMap((stdout) => decodeEnvelope(WAIT, stdout.trim().split('\n').at(-1) ?? '', Unread)),
+            Effect.flatMap((stdout) => answered(WAIT, stdout.trim().split('\n').at(-1) ?? '', Unread)),
             Effect.map((unread) => (unread.messages ?? []).length > 0),
           ),
         hold: (pair) =>
@@ -457,6 +492,7 @@ export class Desk extends Context.Service<
               Effect.mapError((cause) => new DeskError({ operation: 'inbox.receive', reason: 'unreachable', cause })),
             ),
       });
+      return desk;
     }),
   ).pipe(Layer.provide(NodeServices.layer));
 }

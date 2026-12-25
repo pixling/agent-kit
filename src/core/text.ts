@@ -1,6 +1,9 @@
 // Strings shown on the resident, and the wording handed to the agent.
 import type { Language } from './config.ts';
 
+// What of the proxy stops working when the desk refuses what it asks.
+export type Feature = 'binding' | 'reactions' | 'permission' | 'inbox' | 'stowing';
+
 interface Strings {
   permissionQuestion: (tool: string) => string;
   permissionDetail: string;
@@ -10,6 +13,7 @@ interface Strings {
   typed: string;
   partHidden: (hidden: number, total: number) => string;
   undelivered: string;
+  mismatch: (feature: Feature) => string;
 }
 
 const STRINGS: Record<Language, Strings> = {
@@ -23,6 +27,16 @@ const STRINGS: Record<Language, Strings> = {
     partHidden: (hidden, total) =>
       `${hidden} of its ${total} characters are not shown. Read all of it in the terminal before allowing it.`,
     undelivered: 'Your message has not reached the agent yet. It will keep trying.',
+    mismatch: (feature) =>
+      `pixling-proxy and Pixling are at versions that do not match, so ${
+        {
+          binding: 'giving a session its resident',
+          reactions: 'how the resident reacts',
+          permission: 'permission questions on the resident',
+          inbox: 'writing to the agent through the resident',
+          stowing: 'putting the resident away when a session ends',
+        }[feature]
+      } may not work. Please update both.`,
   },
   ja: {
     permissionQuestion: (tool) => `${tool} を実行していい？`,
@@ -34,6 +48,16 @@ const STRINGS: Record<Language, Strings> = {
     partHidden: (hidden, total) =>
       `全 ${total} 文字のうち ${hidden} 文字は表示していません。許可する前に、ターミナルで全文を確認してください。`,
     undelivered: 'メッセージはまだエージェントに届いていません。届くまで送り直します。',
+    mismatch: (feature) =>
+      `pixling-proxy と Pixling のバージョンが合っていないため、${
+        {
+          binding: 'セッションに住人を出すこと',
+          reactions: '住人のリアクション',
+          permission: '住人の上での許可の確認',
+          inbox: '住人からエージェントへメッセージを送ること',
+          stowing: 'セッションの終わりに住人をしまうこと',
+        }[feature]
+      }ができないかもしれません。両方をアップデートしてください。`,
   },
   'zh-Hant': {
     permissionQuestion: (tool) => `允許執行 ${tool} 嗎？`,
@@ -44,6 +68,16 @@ const STRINGS: Record<Language, Strings> = {
     typed: '拒絕並說明',
     partHidden: (hidden, total) => `全部 ${total} 個字中有 ${hidden} 個字未顯示。允許前請先在終端機確認完整內容。`,
     undelivered: '你的訊息還沒送到代理那裡。會繼續嘗試傳送。',
+    mismatch: (feature) =>
+      `pixling-proxy 和 Pixling 的版本不相符，${
+        {
+          binding: '為工作階段叫出居民',
+          reactions: '居民的反應',
+          permission: '居民上的權限確認',
+          inbox: '透過居民傳訊息給代理',
+          stowing: '在工作階段結束時收起居民',
+        }[feature]
+      }可能無法運作。請將兩者都更新。`,
   },
   ko: {
     permissionQuestion: (tool) => `${tool} 실행을 허용할까요?`,
@@ -55,6 +89,16 @@ const STRINGS: Record<Language, Strings> = {
     partHidden: (hidden, total) =>
       `전체 ${total}자 중 ${hidden}자는 보이지 않아요. 허용하기 전에 터미널에서 전체 내용을 확인해 주세요.`,
     undelivered: '메시지가 아직 에이전트에게 닿지 않았어요. 닿을 때까지 다시 보낼게요.',
+    mismatch: (feature) =>
+      `pixling-proxy와 Pixling의 버전이 서로 맞지 않아서 ${
+        {
+          binding: '세션에 주민을 불러오는 기능',
+          reactions: '주민의 반응',
+          permission: '주민에게서 권한을 확인하는 기능',
+          inbox: '주민을 통해 에이전트에게 메시지를 보내는 기능',
+          stowing: '세션이 끝날 때 주민을 넣어 두는 기능',
+        }[feature]
+      }이 작동하지 않을 수 있어요. 둘 다 업데이트해 주세요.`,
   },
 };
 
