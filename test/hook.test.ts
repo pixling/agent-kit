@@ -1497,6 +1497,55 @@ test('a T3 Code conversation keeps its resident while T3 Code restarts claude', 
   }
 });
 
+test('claude dying while its first hook connects leaves the resident to T3 Code', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixling-t3-die-'));
+  const [called, go, log, scenario, cli] = ['called', 'go', 'calls.jsonl', 'scenario.json', 'pixling'].map((name) =>
+    path.join(dir, name),
+  ) as [string, string, string, string, string];
+  // The desk answers nothing until claude is gone.
+  fs.writeFileSync(
+    cli,
+    `#!/bin/sh\n: > ${JSON.stringify(called)}\nwhile [ ! -e ${JSON.stringify(go)} ]; do sleep 0.05; done\nexec ${JSON.stringify(FAKE)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(log, '');
+  fs.writeFileSync(scenario, JSON.stringify({ 'resident ensure': ENSURED, 'inbox receive': { hold: true } }));
+  const claude = spawn(
+    process.execPath,
+    ['-e', 'setInterval(() => {}, 1000)', '--', '--permission-prompt-tool=stdio'],
+    { stdio: 'ignore' },
+  );
+  const hook = spawn(process.execPath, [HOOK, 'claude-code', 'session-start'], {
+    env: {
+      ...process.env,
+      PIXLING_CLI: cli,
+      FAKE_LOG: log,
+      FAKE_SCENARIO: scenario,
+      XDG_CACHE_HOME: path.join(dir, 'cache'),
+      XDG_CONFIG_HOME: path.join(dir, 'config'),
+      CLAUDE_CODE_ENTRYPOINT: 't3-code',
+      CLAUDE_CODE_SESSION_ATTENDED: '0',
+      T3CODE_THREAD_ID: '6bbbd17d-e517-4094-8666-ee438bb83f57',
+      CLAUDE_PID: String(claude.pid),
+    },
+  });
+  const done = new Promise((resolve) => hook.on('close', resolve));
+  hook.stdin.end(JSON.stringify({ session_id: sid, source: 'resume' }));
+  for (let i = 0; i < 200 && !fs.existsSync(called); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+  const gone = new Promise((resolve) => claude.on('exit', resolve));
+  claude.kill('SIGKILL');
+  await gone;
+  fs.writeFileSync(go, '');
+  await done;
+  // Longer than the hub takes to notice a host that is gone.
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  const base = path.join(dir, 'cache', 'pixling-proxy');
+  const entry = path.join(base, '.receiver-hub', 'entries', `${entryId('claude-code', sid)}.json`);
+  assert.equal(JSON.parse(fs.readFileSync(entry, 'utf8')).hostPid, process.pid);
+  assert.ok(!fs.readFileSync(log, 'utf8').includes('"stow"'));
+  process.kill(Number(fs.readFileSync(path.join(base, '.desk', 'receiver-hub.lock'), 'utf8').split(' ')[0]), 'SIGTERM');
+}, 20_000);
+
 test('what the user writes while T3 Code restarts claude reaches the new one, once', async () => {
   const until = async (what: string, done: () => boolean) => {
     for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 25));

@@ -4,7 +4,7 @@ import { Effect, Layer, Schema } from 'effect';
 import type { Activity } from '../../core/Activity.ts';
 import type { PermissionAnswer } from '../../core/Conversation.ts';
 import { HookHost, NOTHING } from '../../runtimes/hook/HookHost.ts';
-import { commandLine, findHostPid, parentPid } from '../../runtimes/process.ts';
+import { findHostPid, parentAndCommand } from '../../runtimes/process.ts';
 
 const Text = Schema.optional(Schema.NullOr(Schema.String));
 
@@ -60,7 +60,18 @@ export const isT3Conversation = (env: NodeJS.ProcessEnv, command: () => string):
   !/^thread:(delegated-task|subagent):/.test(env.T3CODE_THREAD_ID) &&
   /\s--permission-prompt-tool[= ]stdio(\s|$)/.test(command());
 
-const inT3Conversation = () => isT3Conversation(process.env, () => commandLine(claudePid()));
+// T3 Code's own process when this is a conversation there, else null. Read once, as the
+// hook begins: claude may be gone before the hook is done, and the answer must not change.
+let t3Pid: number | null | undefined;
+const t3CodePid = (): number | null => {
+  if (t3Pid !== undefined) return t3Pid;
+  let host: ReturnType<typeof parentAndCommand> = null;
+  const conversation = isT3Conversation(process.env, () => {
+    host = parentAndCommand(claudePid());
+    return host?.command ?? '';
+  });
+  return (t3Pid = conversation ? ((host as { parent: number } | null)?.parent ?? null) : null);
+};
 
 export const ClaudeCode = Layer.succeed(HookHost)(
   HookHost.of({
@@ -69,11 +80,11 @@ export const ClaudeCode = Layer.succeed(HookHost)(
     // Claude Code names its own pid.
     pid: Effect.sync(claudePid),
     // T3 Code ends and resumes `claude` between turns of one conversation.
-    appPid: Effect.sync(() => (inT3Conversation() ? parentPid(claudePid()) : null)),
+    appPid: Effect.sync(t3CodePid),
     unattended: Effect.sync(
       () =>
         (process.env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk') ||
-        (process.env.CLAUDE_CODE_SESSION_ATTENDED === '0' && !inT3Conversation()),
+        (process.env.CLAUDE_CODE_SESSION_ATTENDED === '0' && t3CodePid() === null),
     ),
     waitsForHooks: false,
     payload: (raw) =>

@@ -74,10 +74,11 @@ export function commandLine(pid: number | null): string {
   return pid ? ps(pid, 'args=') : '';
 }
 
-// The process that started this one, or null when unknown or gone (launchd has it then).
-export function parentPid(pid: number | null): number | null {
-  const parent = pid ? Number(ps(pid, 'ppid=')) : 0;
-  return parent > 1 ? parent : null;
+// A process's parent and command line from one look, so both are of the same moment. Null
+// when it is gone, or when its parent is (launchd has it then).
+export function parentAndCommand(pid: number | null): { parent: number; command: string } | null {
+  const m = pid ? ps(pid, 'ppid=,args=').match(/^(\d+)\s+(.*)$/s) : null;
+  return m && Number(m[1]) > 1 ? { parent: Number(m[1]), command: m[2]! } : null;
 }
 
 // The Node.js binary for the proxy's background processes. A host built as one
