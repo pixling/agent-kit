@@ -138,7 +138,7 @@ describe('reactions', () => {
             assert.isAtMost(squash.strength, 1, mood);
           }
           // A cut has exactly one of a clip and a hold.
-          assert.notStrictEqual('animation' in cut, 'holdMs' in cut, `${mood}: clip or hold`);
+          assert.notStrictEqual('motion' in cut, 'holdMs' in cut, `${mood}: clip or hold`);
           if ('holdMs' in cut) assert.isAtMost(cut.holdMs, 10_000, mood);
           for (const light of cut.glow ?? []) {
             assert.property(cut, 'holdMs', `${mood}: a light stays out of a clip, whose length varies`);
@@ -177,10 +177,10 @@ describe('reactions', () => {
 
   it("borrows the resident's own clip only when it has one", () => {
     const clipped = MOODS.flatMap((mood) => variantsFor(mood, CLIPPED)).filter((steps) =>
-      JSON.stringify(steps).includes('"animation":"motion-1"'),
+      JSON.stringify(steps).includes('"motion":"motion-1"'),
     );
     assert.isAbove(clipped.length, 0);
-    assert.notInclude(JSON.stringify(MOODS.flatMap((mood) => variantsFor(mood, NO_TRAITS))), 'animation');
+    assert.notInclude(JSON.stringify(MOODS.flatMap((mood) => variantsFor(mood, NO_TRAITS))), '"motion":');
   });
 
   it('borrows a clip whose words suit the feeling, and the usual motion otherwise', () => {
@@ -205,10 +205,10 @@ describe('reactions', () => {
       downcast: 'idle',
     });
     const dances = JSON.stringify(reactionFor('done', traitsOf(clipsNamed('いきをする', 'ダンス')), 1));
-    assert.include(dances, '"animation":"m2"');
+    assert.include(dances, '"motion":"m2"');
     assert.include(
       JSON.stringify(reactionFor('failed', traitsOf(clipsNamed('いきをする', 'ダンス')), 1)),
-      '"animation":"idle"',
+      '"motion":"idle"',
     );
   });
 
@@ -295,7 +295,7 @@ describe('reactions', () => {
   it('without motion, a clip holds still and no turn or shake is left', () => {
     for (const { steps } of everyVariant()) {
       const still = JSON.stringify(withoutMotion(steps));
-      for (const word of ['animation', 'turn', 'shake', 'look']) assert.notInclude(still, `"${word}"`);
+      for (const word of ['motion', 'turn', 'shake', 'look']) assert.notInclude(still, `"${word}"`);
     }
   });
 
@@ -598,8 +598,8 @@ describe('react', () => {
     return Effect.gen(function* () {
       yield* react('client:t/k', 'Done.').pipe(Effect.provide(done.layer));
       yield* react('client:t/k', 'It broke.').pipe(Effect.provide(failed.layer));
-      assert.include(JSON.stringify(done.runs[0]), '"animation":"m2"');
-      assert.include(JSON.stringify(failed.runs[0]), '"animation":"idle"');
+      assert.include(JSON.stringify(done.runs[0]), '"motion":"m2"');
+      assert.include(JSON.stringify(failed.runs[0]), '"motion":"idle"');
     });
   });
 
@@ -715,8 +715,8 @@ describe('react', () => {
       Effect.provide(layer),
       Effect.map(() => {
         assert.deepStrictEqual(runs, [steps, withoutMotion(steps)]);
-        assert.include(JSON.stringify(runs[0]), 'animation');
-        assert.notInclude(JSON.stringify(runs[1]), 'animation');
+        assert.include(JSON.stringify(runs[0]), '"motion":');
+        assert.notInclude(JSON.stringify(runs[1]), '"motion":');
         assert.include(JSON.stringify(runs[1]), 'emote');
       }),
     );
@@ -739,7 +739,7 @@ describe('react', () => {
       for (const h of [settles, still, moves, saved]) yield* react('client:t/k', 'x').pipe(Effect.provide(h.layer));
       assert.deepStrictEqual(settles.runs, [[{ kind: 'action', action: 'settle' }]]);
       assert.deepStrictEqual(still.runs, []);
-      assert.deepStrictEqual(moves.runs, [[{ kind: 'cut', animation: 'wave', cycles: 1, easing: 'smooth' }]]);
+      assert.deepStrictEqual(moves.runs, [[{ kind: 'cut', motion: 'wave', cycles: 1, easing: 'smooth' }]]);
       assert.deepStrictEqual(saved.runs, ['hello']);
     });
   });
@@ -750,7 +750,7 @@ describe('react', () => {
       Effect.provide(layer),
       Effect.map(() =>
         assert.deepStrictEqual(runs, [
-          [{ kind: 'cut', animation: 'wave', cycles: 1, easing: 'smooth' }],
+          [{ kind: 'cut', motion: 'wave', cycles: 1, easing: 'smooth' }],
           [{ kind: 'cut', easing: 'smooth', holdMs: 700 }],
         ]),
       ),

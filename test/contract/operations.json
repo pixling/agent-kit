@@ -277,6 +277,14 @@
  "resident.describe": {
   "additionalProperties": false,
   "properties": {
+   "fields": {
+    "items": {
+     "type": "string"
+    },
+    "minItems": 1,
+    "type": "array",
+    "uniqueItems": true
+   },
    "sections": {
     "items": {
      "enum": [
@@ -1176,13 +1184,6 @@
     },
     "type": "object"
    },
-   "idleAnimation": {
-    "minLength": 1,
-    "type": [
-     "string",
-     "null"
-    ]
-   },
    "layer": {
     "enum": [
      "floating",
@@ -1865,6 +1866,17 @@
        "null"
       ]
      },
+     "lineFlow": {
+      "enum": [
+       "flow",
+       "step",
+       null
+      ],
+      "type": [
+       "string",
+       "null"
+      ]
+     },
      "motion": {
       "enum": [
        "rise",
@@ -2399,9 +2411,20 @@
       "type": "integer"
      },
      "particleShape": {
-      "maximum": 3,
-      "minimum": 0,
-      "type": "integer"
+      "enum": [
+       "square",
+       "circle",
+       "star",
+       "diamond",
+       0,
+       1,
+       2,
+       3
+      ],
+      "type": [
+       "string",
+       "integer"
+      ]
      },
      "particleSize": {
       "maximum": 24,
@@ -2414,19 +2437,48 @@
       "type": "integer"
      },
      "particleStyle": {
-      "maximum": 3,
-      "minimum": 0,
-      "type": "integer"
+      "enum": [
+       "off",
+       "burst",
+       "float",
+       "glitter",
+       0,
+       1,
+       2,
+       3
+      ],
+      "type": [
+       "string",
+       "integer"
+      ]
      },
      "particleTarget": {
-      "maximum": 2,
-      "minimum": 0,
-      "type": "integer"
+      "enum": [
+       "resident",
+       "speech",
+       "both",
+       0,
+       1,
+       2
+      ],
+      "type": [
+       "string",
+       "integer"
+      ]
      },
      "particleTrigger": {
-      "maximum": 2,
-      "minimum": 0,
-      "type": "integer"
+      "enum": [
+       "move",
+       "click",
+       "both",
+       0,
+       1,
+       2
+      ],
+      "type": [
+       "string",
+       "integer"
+      ]
      },
      "resetEmission": {
       "enum": [
@@ -2481,6 +2533,13 @@
      "null"
     ]
    },
+   "usualMotion": {
+    "minLength": 1,
+    "type": [
+     "string",
+     "null"
+    ]
+   },
    "volumeDepth": {
     "maximum": 80,
     "minimum": 0,
@@ -2520,11 +2579,11 @@
  "resident.status": {
   "additionalProperties": false,
   "properties": {
-   "animation": {
-    "type": "string"
-   },
    "clear": {
     "type": "boolean"
+   },
+   "motion": {
+    "type": "string"
    },
    "name": {
     "type": "string"
@@ -2613,11 +2672,6 @@
       {
        "additionalProperties": false,
        "properties": {
-        "animation": {
-         "maxLength": 128,
-         "minLength": 1,
-         "type": "string"
-        },
         "bounce": {
          "items": {
           "additionalProperties": false,
@@ -3613,6 +3667,11 @@
            "type": "string"
           }
          ]
+        },
+        "motion": {
+         "maxLength": 128,
+         "minLength": 1,
+         "type": "string"
         },
         "move": {
          "oneOf": [

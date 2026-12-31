@@ -34,7 +34,7 @@ const ZUKAN_PAGE = 500;
 const ZUKAN_MAX_PAGES = 20;
 
 // What the resident does when a message arrives (its speak hook, as it takes effect):
-// nothing, a built-in action (poke, settle, pass), one of its animations, or a sequence
+// nothing, a built-in action (poke, settle, pass), one of its motions, or a sequence
 // saved for its asset.
 const SpeakHook = Schema.Union([
   Schema.Literal('none'),
@@ -62,11 +62,11 @@ const Described = Schema.Struct({
       hooks: maybe(Schema.Struct({ speak: maybe(Schema.Struct({ effective: maybe(Schema.Unknown) })) })),
     }),
   ),
-  options: maybe(Schema.Struct({ statuses: maybe(Schema.Array(Schema.Struct({ name: Schema.String }))) })),
-  sequence: maybe(
+  options: maybe(
     Schema.Struct({
-      animations: maybe(
-        Schema.Array(Schema.Struct({ id: Schema.String, name: maybe(Schema.String), motion: maybe(Schema.String) })),
+      statuses: maybe(Schema.Array(Schema.Struct({ name: Schema.String }))),
+      motions: maybe(
+        Schema.Array(Schema.Struct({ id: Schema.String, name: maybe(Schema.String), words: maybe(Schema.String) })),
       ),
     }),
   ),
@@ -416,12 +416,12 @@ export class Desk extends Context.Service<
           ),
         traits: (to) =>
           call('resident.describe', { to }, Described).pipe(
-            Effect.map(({ resident, settings, options, sequence }) => ({
+            Effect.map(({ resident, settings, options }) => ({
               speak: Option.getOrElse(decodeSpeak(settings?.hooks?.speak?.effective), () => DEFAULT_SPEAK),
-              clips: (sequence?.animations ?? []).map(({ id, name, motion }) => ({
+              clips: (options?.motions ?? []).map(({ id, name, words }) => ({
                 id,
                 name: name ?? '',
-                motion: motion ?? '',
+                motion: words ?? '',
               })),
               inView: (resident?.visibility ?? VISIBLE) === VISIBLE,
               questionOpen:

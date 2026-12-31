@@ -92,9 +92,9 @@ name; it saves no looks itself, so until you define one nothing changes.
 | `working.read`, `working.write`, `working.run`, `working.web`, `working.delegate`, `working.ask` | While the agent uses that kind of tool (the table above). Without a look of its own, `working` stays |
 | `asking` | While a permission question waits on the resident |
 
-Give a state its look with `pixling status define`, for example a clip to hold
-or a pose: `pixling status define --to No.7 --name working --hold-animation m2`
-(`pixling resident describe` lists the clips and poses), or ask an agent that has
+Give a state its look with `pixling status define`, for example a motion to hold
+or a pose: `pixling status define --to No.7 --name working --hold-motion m2`
+(`pixling resident describe` lists the motions and poses), or ask an agent that has
 the Pixling skills. The look is read once a turn. A turn you interrupt keeps its
 state until the next turn ends, or for 10 minutes.
 

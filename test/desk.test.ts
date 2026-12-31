@@ -103,7 +103,7 @@ const withSpeak = (effective: unknown) => ({
   exit: 0,
   result: {
     settings: { hooks: { speak: { value: effective, effective, layer: 'resident' } } },
-    sequence: { animations: [{ id: 'idle' }] },
+    options: { motions: [{ id: 'idle' }] },
   },
 });
 
@@ -134,8 +134,10 @@ it.live('reads what stands in the way of a reaction, and what the resident offer
     const offers = yield* described(
       {},
       {
-        options: { statuses: [{ name: 'working', hold: { animation: 'm2' } }] },
-        sequence: { animations: [{ id: 'm2', name: 'ダンス', motion: 'sways' }] },
+        options: {
+          statuses: [{ name: 'working', hold: { motion: 'm2' } }],
+          motions: [{ id: 'm2', name: 'ダンス', words: 'sways' }],
+        },
       },
     );
     assert.deepStrictEqual(offers.statuses, ['working']);

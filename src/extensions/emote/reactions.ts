@@ -85,7 +85,7 @@ const sway = (times: number, deg: number, ms: number, extra: Step = {}): Step[] 
 // stays out of it: how long the clip takes differs from resident to resident.
 const clipCut = (clip: string, look: Step, extra: Step = {}): Step => ({
   kind: 'cut',
-  animation: clip,
+  motion: clip,
   cycles: 1,
   easing: 'smooth',
   look,
@@ -359,7 +359,7 @@ export const lit = (steps: ReadonlyArray<Step>, style: GlowStyle): ReadonlyArray
 export const savedName = (mood: Mood) => `emote.${mood}`;
 
 // The resident's own motion for a message (its speak hook), as a run: what a reply gets
-// when it is not judged. A built-in action, its animation played once, or its saved
+// when it is not judged. A built-in action, its motion played once, or its saved
 // sequence by name; null for `none`.
 export type Run = { readonly steps: ReadonlyArray<Step> } | { readonly name: string };
 export const ownMotion = (speak: SpeakHook): Run | null =>
@@ -368,7 +368,7 @@ export const ownMotion = (speak: SpeakHook): Run | null =>
     : 'builtin' in speak
       ? { steps: [{ kind: 'action', action: speak.builtin }] }
       : 'motion' in speak
-        ? { steps: [{ kind: 'cut', animation: speak.motion, cycles: 1, easing: 'smooth' }] }
+        ? { steps: [{ kind: 'cut', motion: speak.motion, cycles: 1, easing: 'smooth' }] }
         : { name: speak.sequence };
 
 // How the own motion reads in the log.
@@ -394,8 +394,8 @@ export const withoutMotion = (steps: ReadonlyArray<Step>): ReadonlyArray<Step> =
   steps.flatMap((step): Step[] => {
     if (step.kind === 'repeat') return [{ ...step, steps: withoutMotion(step.steps as Step[]) }];
     if (step.kind !== 'cut') return [];
-    const { turn: _turn, shake: _shake, animation, cycles: _cycles, look: _look, ...rest } = step;
-    return [animation ? { ...rest, holdMs: CLIP_HOLD_MS } : rest];
+    const { turn: _turn, shake: _shake, motion, cycles: _cycles, look: _look, ...rest } = step;
+    return [motion ? { ...rest, holdMs: CLIP_HOLD_MS } : rest];
   });
 
 // The same run, raised by `dy` first and lowered after: a resident on the floor has no

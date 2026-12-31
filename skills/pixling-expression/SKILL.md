@@ -22,16 +22,16 @@ pixling --json resident describe --to "$ME" --section options --section sequence
 pixling resident sketch --to "$ME"
 ```
 
-`options` lists the idle animations and poses this resident takes.
-`sequence` lists its motions, frame counts and colour groups. Use only ids you
-read there.
+`options.motions` lists this resident's motions with their frame counts, and
+`options.pose` its poses. `sequence` lists its colour groups and limits. Use only
+ids you read there.
 
 A resident bound with `resident ensure` starts with **Motion** off. A state or
 motion shows only after you turn it on, which is a saved setting, so do it once
 and only when the user wants the resident to move:
 
 ```sh
-pixling --json resident set --to "$ME" --motion true
+pixling --json resident set --to "$ME" --motion-enabled true
 ```
 
 ## A lasting state
@@ -41,7 +41,7 @@ saved and shared by every resident of the same asset, so reuse a name if it
 already exists (`yieldsTo` in the result tells you why nothing changed).
 
 ```sh
-pixling --json status define --to "$ME" --name working --hold-animation <idleAnimation id>
+pixling --json status define --to "$ME" --name working --hold-motion <options.motions id>
 pixling --json resident status --to "$ME" --name working          # lasts 10 min; send again to extend
 pixling --json resident status --to "$ME" --clear                  # back to normal
 ```
